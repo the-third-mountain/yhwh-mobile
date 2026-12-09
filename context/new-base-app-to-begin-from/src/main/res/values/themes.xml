@@ -1,0 +1,13 @@
+<resources>
+    <style name="FilesTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/files_paper</item>
+        <item name="android:statusBarColor">@color/files_bar</item>
+        <item name="android:navigationBarColor">@color/files_bar</item>
+        <item name="android:colorAccent">@color/files_accent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorBackgroundFloating">@color/files_tile</item>
+        <item name="android:textColorPrimary">@color/files_ink</item>
+        <item name="android:textColorSecondary">@color/files_muted</item>
+    </style>
+</resources>

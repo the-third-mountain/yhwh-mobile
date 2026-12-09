@@ -1,0 +1,41 @@
+.mobile-note-details { display: grid; gap: 14px; }
+.mobile-note-details p { margin: 0; }
+.mobile-note-details p:empty:not([role='status']) { display: none; }
+.mobile-note-details .mobile-note-name { overflow-wrap: anywhere; }
+.mobile-note-details h3 { margin: 0 0 6px; font-size: .9rem; color: var(--write-ink); }
+.mobile-note-details section + section { border-top: 1px solid var(--write-line); padding-top: 12px; }
+.mobile-note-details ul { padding: 0; margin: 0; list-style: none; }
+.mobile-note-details li + li { border-top: 1px solid var(--write-line); }
+.mobile-note-details li > button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 10px;
+  padding-inline-start: calc(10px + var(--heading-depth, 0) * 7px);
+  align-content: center;
+  text-align: start;
+  border-radius: 6px;
+  color: var(--write-ink);
+}
+.mobile-note-details li > button:is(:hover, :focus-visible, :active) {
+  background: var(--write-active);
+}
+.mobile-note-details li strong { overflow-wrap: anywhere; font-weight: 550; }
+.mobile-note-details li small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--write-muted);
+}
+.mobile-note-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--write-muted);
+  margin-bottom: 6px;
+  font-size: .8125rem;
+}
+.mobile-note-scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-note-scope button { min-height: 44px; flex: none; color: var(--android-accent, var(--purple)); }

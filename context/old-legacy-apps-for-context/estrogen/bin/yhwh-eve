@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+prefix=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+app="$prefix/share/yhwh-eve/App.app"
+case "${1:-}" in
+    --help|-h)
+        printf '%s\n' 'Usage: yhwh-eve [--simulator]' 'Print the installed iOS simulator app path, or use --simulator to open it in a booted simulator.'
+        ;;
+    --simulator)
+        command -v xcrun >/dev/null || { printf '%s\n' 'Install Xcode with iOS Simulator support.' >&2; exit 1; }
+        xcrun simctl install booted "$app"
+        exec xcrun simctl launch booted com.thedynamiclinker.yhwh
+        ;;
+    '')
+        test -d "$app" || { printf 'Cannot find %s. Run make install from its checkout.\n' "$app" >&2; exit 1; }
+        printf '%s\n' "$app"
+        ;;
+    *)
+        printf 'Unknown argument %s. Use --help.\n' "$1" >&2
+        exit 2
+        ;;
+esac

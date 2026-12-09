@@ -1,0 +1,35 @@
+/* Androgen's welcome replaces the shared historical artwork across levels. */
+.androgen .document-content > :is(.wadi-el-hol, .genesis-cuneiform, .exodus-sinai, .zarathustra-background),
+.androgen #settings-form :is(label:has(> [name='genesis_background']), .genesis-inscription),
+.androgen .mail-attachment:has(> img[src*='getting-root-wadi-el-hol-inscription-tracings']) {
+  display: none;
+}
+
+.androgen { --androgen-garden: url('./art/eve-garden.webp'); }
+.androgen #documents .welcome { --orchard-branch: var(--androgen-garden); }
+
+.androgen .androgen-home {
+  position: relative;
+  isolation: isolate;
+}
+
+.androgen .androgen-home::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: auto 0 0 auto;
+  width: min(88%, 430px);
+  height: min(64%, 470px);
+  background: var(--androgen-garden) right bottom / contain no-repeat;
+  opacity: .75;
+  pointer-events: none;
+}
+
+.androgen.theme-light .androgen-home::after { opacity: .58; }
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .androgen .androgen-home::after {
+    width: min(47%, 280px);
+    height: 94%;
+  }
+}

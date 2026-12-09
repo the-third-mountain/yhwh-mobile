@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="yhwh_documents" path="YHWH/" />
+    <external-files-path name="yhwh_external_documents" path="." />
+    <external-path name="yhwh_shared_storage" path="." />
+    <cache-path name="yhwh_cache" path="." />
+</paths>

@@ -1,0 +1,72 @@
+.androgen-home {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: clamp(24px, 6vh, 70px) clamp(18px, 6vw, 58px) 18px;
+}
+.androgen-home-content { position: relative; z-index: 1; max-width: 430px; }
+.androgen-home h1 {
+  margin: 0 0 20px;
+  color: var(--write-ink);
+  font: 500 clamp(2.4rem, 11vw, 4rem)/1.04 Georgia, serif;
+  letter-spacing: -.045em;
+}
+.androgen-home-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.androgen-home-actions button,
+.androgen-recent button {
+  min-height: 48px;
+  border: 1px solid var(--android-edge);
+  border-radius: 12px;
+  padding: 6px 12px;
+  color: var(--write-ink);
+  background: var(--write-toolbar);
+  font: 550 .94rem/1.35 system-ui, sans-serif;
+}
+.androgen-home-actions .primary {
+  background: var(--android-accent);
+  color: #192219;
+}
+.androgen-recent { max-width: 24rem; margin-top: 28px; }
+.androgen-recent h2 { margin: 0 0 7px; font-size: .88rem; color: var(--write-muted); }
+.androgen-recent ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.androgen-recent button {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+.androgen .file-filter[hidden],
+.androgen #android-file-tools > button[hidden] { display: none; }
+.androgen .android-select-active[aria-pressed='false'],
+.androgen:not(.mobile-shell-open) .android-file-path button[aria-label='Edit folder path'],
+.androgen:not(.mobile-shell-open) .file-filter[data-source='ls'] #file-source {
+  display: none;
+}
+.androgen #mobile-workspace-tools [aria-current='page'] {
+  background: var(--android-accent-wash);
+  color: var(--write-ink);
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .androgen-home { padding-block-start: 16px; }
+  .androgen-home h1 { margin-bottom: 12px; }
+}
+
+.androgen .workspace-focus-view:has(> .androgen-home):focus { outline: none; }
+.androgen #files[data-preview-size='small'] { --preview-tile-width: 92px; --preview-side: 34px; }
+.androgen #files[data-preview-size='medium'] { --preview-tile-width: 116px; --preview-side: 55px; }
+.androgen #files[data-preview-size='large'] { --preview-tile-width: 155px; --preview-side: 88px; }
+.androgen #files #file-list[data-view='icons'],
+.androgen #files #file-list[data-view='icons'] .folder-children {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--preview-tile-width)), 1fr));
+}
+.androgen #files #file-list[data-view='icons'] .file-icon:not([data-expand-folder]) {
+  inline-size: min(100%, var(--preview-side));
+  block-size: var(--preview-side);
+}

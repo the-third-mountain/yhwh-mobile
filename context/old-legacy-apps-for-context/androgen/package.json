@@ -1,0 +1,49 @@
+{
+  "name": "yhwh-mobile-workspace",
+  "version": "0.3.0",
+  "private": true,
+  "description": "YHWH interfaces and executable English workflow",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/app-launcher": "^8.0.1",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/clipboard": "^8.0.1",
+    "@capacitor/core": "^8.6.2",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/ios": "^8.6.2",
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/share": "^8.0.3",
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/lang-html": "^6.4.0",
+    "@codemirror/lang-javascript": "^6.2.0",
+    "@codemirror/lang-json": "^6.0.0",
+    "@codemirror/lang-markdown": "^6.3.4",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/theme-one-dark": "^6.1.0",
+    "@codemirror/view": "^6.38.6",
+    "@lezer/highlight": "^1.2.5",
+    "@xterm/addon-fit": "0.12.0-beta.336",
+    "@xterm/addon-image": "0.10.0-beta.335",
+    "@xterm/xterm": "6.1.0-beta.340",
+    "codemirror": "^6.0.2",
+    "dompurify": "3.5.0",
+    "lucide": "^0.468.0",
+    "marked": "^17.0.1",
+    "pcre2-wasm": "10.49.3",
+    "pdfjs-dist": "^6.5.438",
+    "prettier": "^3.6.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.2",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.25.12",
+    "playwright": "^1.65.0"
+  }
+}

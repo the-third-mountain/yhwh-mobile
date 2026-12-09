@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+name=${0##*/}
+prefix=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+apk="$prefix/share/$name/$name-debug.apk"
+case "${1:-}" in
+    --help|-h)
+        printf 'Usage: %s [--device]\nPrint the installed Android APK path, or use --device to install it with adb.\n' "$name"
+        ;;
+    --device)
+        if ! command -v "${ADB:-adb}" >/dev/null; then
+            printf 'Install Android platform-tools or set ADB to an adb executable.\n' >&2
+            exit 1
+        fi
+        exec "${ADB:-adb}" install -r "$apk"
+        ;;
+    '')
+        test -r "$apk" || { printf 'Cannot find %s. Run make install from its checkout.\n' "$apk" >&2; exit 1; }
+        printf '%s\n' "$apk"
+        ;;
+    *)
+        printf 'Unknown argument %s. Use --help.\n' "$1" >&2
+        exit 2
+        ;;
+esac

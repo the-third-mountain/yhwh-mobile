@@ -1,0 +1,22 @@
+{
+  "appId": "com.thedynamiclinker.yhwh",
+  "appName": "Androgen",
+  "webDir": "build/workspace/var/tmp/yhwh/mobile/ui",
+  "backgroundColor": "#2f383e",
+  "ios": {
+    "path": "ios",
+    "contentInset": "never",
+    "preferredContentMode": "mobile"
+  },
+  "android": {
+    "path": "android",
+    "backgroundColor": "#2f383e",
+    "minWebViewVersion": 110
+  },
+  "plugins": {
+    "Keyboard": {
+      "resize": "native",
+      "resizeOnFullScreen": true
+    }
+  }
+}

@@ -1,0 +1,21 @@
+#mobile-dialog:has(.mobile-quick-find) { width: min(560px, calc(var(--mobile-layout-width) - 16px)); }
+.mobile-quick-find .mobile-quick-query { margin: 0; }
+.mobile-quick-query input {
+  width: 100%; min-height: 48px; box-sizing: border-box; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text);
+}
+.mobile-quick-scope { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mobile-quick-scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: .8125rem ui-monospace, monospace; }
+.mobile-quick-scope button { min-height: 48px; flex: none; padding-inline: 8px; color: var(--purple); }
+.mobile-quick-find ul { margin: 0; padding: 0; list-style: none; overflow: auto; max-height: min(42vh, 440px); overscroll-behavior: contain; }
+.mobile-quick-find li > button {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 6px 9px;
+  text-align: left; border-radius: 8px; color: var(--text);
+}
+.mobile-quick-find li > button:is(:focus-visible, :active) { background: var(--purple-bg); color: var(--purple); }
+.mobile-quick-find li > button > svg { width: 21px; height: 21px; flex: none; color: var(--muted); }
+.mobile-quick-find li > button > span { display: grid; min-width: 0; gap: 2px; }
+.mobile-quick-find li :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-quick-find li small { color: var(--muted); font: .75rem ui-monospace, monospace; }
+.mobile-quick-find .mobile-quick-status { margin: 0; }
+.mobile-quick-status:empty { display: none; }

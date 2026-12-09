@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["YhwhStorageAccessModule"]
+  },
+  "android": {
+    "modules": ["org.rootenterprise.yhwhmobile.storage.YhwhStorageAccessModule"]
+  }
+}

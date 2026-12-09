@@ -5,20 +5,30 @@ import { ExternalLink, File, Pause, Play, Save } from 'lucide-react-native';
 import MarkdownIt from 'markdown-it';
 import type { ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, { Easing, ReduceMotion, SlideInRight } from 'react-native-reanimated';
 import { isMarkdown, type Entry } from './files';
 import { colors, RowAction, styles } from './ui';
 
 export type Document = {
   entry: Entry;
+  instance: number;
   mode: 'read' | 'source';
   original: string;
   draft: string;
   mediaUri?: string;
   pinned?: boolean;
   parked?: boolean;
+  slide?: boolean;
 };
 const markdown = new MarkdownIt({ html: false, typographer: false });
 type Token = ReturnType<typeof markdown.parse>[number];
+
+const createdDocumentEntrance = SlideInRight.duration(160)
+  .easing(Easing.bezier(0.23, 1, 0.32, 1)).reduceMotion(ReduceMotion.System);
+
+export function CreatedDocumentEntrance({ children }: { children: ReactNode }) {
+  return <Animated.View entering={createdDocumentEntrance} style={doc.editor}>{children}</Animated.View>;
+}
 
 function Inline({ tokens }: { tokens: Token[] }) {
   let bold = false;

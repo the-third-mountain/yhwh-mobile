@@ -7,8 +7,8 @@ coverage/
 dist/
 build/
 artifacts/
-android/
-ios/
+/android/
+/ios/
 .env
 .env.*
 *.apk

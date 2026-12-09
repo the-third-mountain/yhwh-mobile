@@ -1,14 +1,14 @@
 # YHWH Mobile
 
-YHWH is a local file manager and text editor for Android and iOS. Browse opens directly to the last available folder. Places holds device locations and bookmarks, Recent lists opened files, and New creates files and folders or imports files from the system picker.
+YHWH is a local file manager and text editor for Android and iOS. On the welcome screen, **~** opens the device home and **cd** shows bookmarks. In a folder, the bottom bar offers **~**, **cd**, **history**, **creat**, and **mkdir**. The house icon goes to the device home from any screen. Choose a startup folder in Settings or from a folder's menu to open it directly on launch.
 
-The top-left button opens a file tree for the current location. Open a file in the active tab, then use its menu to switch between reading and source mode, pin it, or manage the file. Source mode saves explicitly. The drawer’s gear opens display and editor preferences.
+The top-left button opens a file tree for the current location. **creat** opens a new Markdown file with its title selected. **mkdir** selects the new folder name in the list or drawer where you created it. Both use **Nameless**, then **Nameless 1**, and so on as needed. Tap the body to start writing, or tap a Nameless title later to rename it. Use the file menu to switch between reading and source mode, pin a file, or manage it.
 
 ## Storage
 
-App files live in the app’s Documents folder. On iOS, find them under **On My iPhone → YHWH → Files** in Apple Files. Use **Places → Open a device folder** to grant access to another location. Android remembers the folder grants that the system picker persists. On iOS, access to an external folder lasts for the current app session. Import a file to keep a copy in the app’s Documents folder.
+On Android, allow YHWH's **All files access** in the system settings to open primary shared storage as home. The Android storage picker can also grant individual folders. On iOS, choose a home folder in Files. YHWH remembers the grant when the provider supports bookmarks. Use **cd → Add a device folder** to add more locations.
 
-The app creates `Hey Abe.md` and `Notes` on a new installation. File contents and preferences are stored on the device.
+**Samuel Mode** is an opt-in sandbox in Settings. It confines browsing and file operations to YHWH's own Documents folder and maintains its own startup folder. The sandbox includes files saved under App files in earlier versions.
 
 ## Development
 

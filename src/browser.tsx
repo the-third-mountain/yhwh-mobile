@@ -1,8 +1,10 @@
 import { Image } from 'expo-image';
 import { Archive, File, FileCode, FileImage, FileMusic, FileText, FileVideo, Folder, MoreVertical } from 'lucide-react-native';
+import { useLayoutEffect, useRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { Entry } from './files';
 import { isText } from './files';
+import { RenameField, type InlineRename } from './rename-field';
 import { colors, IconButton, styles } from './ui';
 
 function fileIcon(entry: Entry) {
@@ -22,59 +24,67 @@ function sizeLabel(size: number | null) {
   return (size / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-export function FileList({ entries, list, loading, empty, error, grid, welcome, search, onPress, onMore, onRefresh }: {
+export function FileList({ entries, list, loading, empty, error, grid, search, rename, onPress, onMore, onRefresh }: {
   entries: Entry[];
   list: string;
   loading: boolean;
   empty: string;
   error?: string;
   grid: boolean;
-  welcome: boolean;
   search: boolean;
+  rename?: InlineRename;
   onPress: (entry: Entry) => void;
   onMore: (entry: Entry) => void;
   onRefresh: () => void;
 }) {
   const { width } = useWindowDimensions();
   const columns = grid ? (width >= 750 ? 3 : 2) : 1;
+  const listRef = useRef<FlatList<Entry>>(null);
+  const renamingId = rename?.entry.id;
+  // Keep the new row in view during editing. The current sort order applies
+  // again when the name is accepted.
+  const displayed = rename ? [rename.entry, ...entries.filter(item => item.id !== renamingId)] : entries;
+
+  useLayoutEffect(() => {
+    if (renamingId) listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [renamingId]);
+
   return (
-    <FlatList key={list + ':' + columns} accessibilityLabel={list} data={entries}
+    <FlatList ref={listRef} key={list + ':' + columns} accessibilityLabel={list} data={displayed}
       numColumns={columns} keyExtractor={entry => entry.id}
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={colors.lavender} />}
       contentContainerStyle={file.content}
       ListEmptyComponent={loading ? <ActivityIndicator color={colors.lavender} style={{ padding: 24 }} /> :
         <Text style={styles.message}>{error || empty}</Text>}
-      ListFooterComponent={welcome && !loading && !error ? (
-        <View style={file.welcome}>
-          <Image source={require('../assets/wadi-el-hol.png')} style={file.inscription} contentFit="contain" />
-          <View style={file.greeting}>
-            <Image source={require('../assets/brand.png')} style={file.mark} contentFit="contain" />
-            <Text style={file.quote}>Hey Abe, can I stay with you for a bit?</Text>
-          </View>
-        </View>
-      ) : undefined}
       renderItem={({ item }) => {
         const Icon = fileIcon(item);
         const tint = item.folder ? colors.gold : colors.lavender;
         const detail = search && item.parent ? item.parent.name : item.folder ? 'Folder' : sizeLabel(item.size);
+        const editing = rename?.entry.id === item.id ? rename : undefined;
+        const targetStyle = [file.target, grid && file.tileTarget];
+        const itemContent = <>
+          <View style={[file.glyph, { backgroundColor: item.folder ? '#3b3129' : colors.selected }]}>
+            {!item.folder && item.mime.startsWith('image/') && item.uri.startsWith('file:') ?
+              <Image source={item.uri} style={file.thumbnail} contentFit="cover" recyclingKey={item.id} /> :
+              <Icon size={22} strokeWidth={1.7} color={tint} />}
+          </View>
+          <View style={file.info}>
+            {editing ? <RenameField label={item.folder ? 'Folder name' : 'File name'} name={item.name}
+              onFinish={editing.onFinish} onDraft={editing.onDraft} style={file.nameField} /> :
+              <Text numberOfLines={1} style={file.name}>{item.name}</Text>}
+            {detail ? <Text numberOfLines={1} style={file.detail}>{detail}</Text> : null}
+          </View>
+        </>;
         return (
           <View style={[file.row, grid && file.tile]}>
-            <Pressable accessibilityRole="button" accessibilityLabel={item.name} onPress={() => onPress(item)}
-              onLongPress={() => onMore(item)} style={({ pressed }) => [
-                file.target, grid && file.tileTarget, pressed && { backgroundColor: colors.selected },
-              ]}>
-              <View style={[file.glyph, { backgroundColor: item.folder ? '#3b3129' : colors.selected }]}>
-                {!item.folder && item.mime.startsWith('image/') && item.uri.startsWith('file:') ?
-                  <Image source={item.uri} style={file.thumbnail} contentFit="cover" recyclingKey={item.id} /> :
-                  <Icon size={22} strokeWidth={1.7} color={tint} />}
-              </View>
-              <View style={file.info}>
-                <Text numberOfLines={1} style={file.name}>{item.name}</Text>
-                {detail ? <Text numberOfLines={1} style={file.detail}>{detail}</Text> : null}
-              </View>
-            </Pressable>
-            <IconButton icon={MoreVertical} label={'Actions for ' + item.name} onPress={() => onMore(item)} />
+            {editing ? <View style={targetStyle}>{itemContent}</View> : (
+              <Pressable accessibilityRole="button" accessibilityLabel={item.name} onPress={() => onPress(item)}
+                onLongPress={() => onMore(item)} style={({ pressed }) => [...targetStyle, pressed && styles.highlight]}>
+                {itemContent}
+              </Pressable>
+            )}
+            <IconButton icon={MoreVertical} label={'Actions for ' + item.name} disabled={!!editing} onPress={() => onMore(item)} />
           </View>
         );
       }}
@@ -101,14 +111,6 @@ const file = StyleSheet.create({
   thumbnail: { width: 43, height: 43 },
   info: { flex: 1, justifyContent: 'center', gap: 3, alignSelf: 'stretch' },
   name: { color: colors.text, fontSize: 16, fontWeight: '500' },
+  nameField: { fontSize: 16, fontWeight: '500' },
   detail: { color: colors.muted, fontSize: 12 },
-  welcome: {
-    marginTop: 22, marginHorizontal: 6, borderWidth: 1, borderColor: '#4d4139',
-    borderRadius: 17, backgroundColor: '#252028', overflow: 'hidden', minHeight: 159,
-    flexDirection: 'row', alignItems: 'center',
-  },
-  inscription: { position: 'absolute', right: -11, bottom: -23, width: 235, height: 166, opacity: 0.4 },
-  greeting: { paddingHorizontal: 18, paddingVertical: 16, gap: 9, width: '72%' },
-  mark: { width: 35, height: 35 },
-  quote: { fontFamily: 'Georgia', color: colors.gold, fontSize: 21, lineHeight: 27 },
 });

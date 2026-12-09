@@ -3,13 +3,14 @@
     "name": "YHWH",
     "slug": "yhwh-mobile",
     "owner": "notarealdeveloper",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scheme": "yhwh-mobile",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
       "bundleIdentifier": "org.rootenterprise.yhwhmobile",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "buildNumber": "2"
     },
     "android": {
       "package": "org.rootenterprise.yhwhmobile",
@@ -19,9 +20,11 @@
         "backgroundColor": "#1b1b20"
       },
       "blockedPermissions": [
-        "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.RECORD_AUDIO"
+      ],
+      "versionCode": 2,
+      "permissions": [
+        "android.permission.MANAGE_EXTERNAL_STORAGE"
       ]
     },
     "plugins": [
@@ -43,7 +46,8 @@
           "enableBackgroundPlayback": false
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      "./modules/yhwh-storage-access/with-shared-storage.js"
     ],
     "extra": {
       "eas": {

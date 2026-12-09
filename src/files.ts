@@ -1,6 +1,7 @@
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
+import storageAccess, { type FolderGrant } from '../modules/yhwh-storage-access/src/YhwhStorageAccessModule';
 
 export type Entry = {
   id: string;
@@ -11,6 +12,7 @@ export type Entry = {
   size: number | null;
   modified: number | null;
   mime: string;
+  bookmark?: string;
 };
 
 export type Sort = 'name' | 'newest' | 'largest';
@@ -19,6 +21,7 @@ const folderMime = 'inode/directory';
 const binaryMime = 'application/octet-stream';
 const maxTextBytes = 2 * 1024 * 1024;
 const localRootId = 'app-files';
+const deviceRootId = 'device-storage';
 const externalStorageProvider = 'com.android.externalstorage.documents';
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const markdownName = /\.(?:md|markdown|mdown)$/i;
@@ -89,6 +92,9 @@ function pathFor(entry: Entry): File | Directory {
 }
 
 function createChildFile(folder: Entry, name: string, mime: string): File {
+  if (entryRoot(folder).id === deviceRootId && storageAccess?.createSharedChild) {
+    return new File(storageAccess.createSharedChild(folder.uri, name, false));
+  }
   const target = directory(folder);
   if (target.uri.startsWith('file://')) {
     const child = new File(target, name);
@@ -127,21 +133,64 @@ export function isWithin(entry: Entry, ancestor: Entry): boolean {
   return ancestor.folder && identity(entry.uri).startsWith(`${prefix}/`);
 }
 
+function sandboxDirectory(): Directory {
+  return new Directory(Paths.document, 'Files');
+}
+
+export function isSandboxLocation(entry: Entry): boolean {
+  return entryRoot(entry).id === localRootId;
+}
+
+export function isAppEntry(entry: Entry): boolean {
+  if (isSandboxLocation(entry)) return true;
+  const sandbox = identity(sandboxDirectory().uri);
+  const path = identity(entry.uri);
+  return path === sandbox || path.startsWith(sandbox + '/');
+}
+
 export function isSessionFolder(entry: Entry): boolean {
-  return Platform.OS === 'ios' && entryRoot(entry).id !== localRootId;
+  return Platform.OS === 'ios' && !isAppEntry(entry) && !entryRoot(entry).bookmark;
 }
 
 export async function appRoot(): Promise<Entry> {
-  const path = new Directory(Paths.document, 'Files');
+  const path = sandboxDirectory();
   path.create({ idempotent: true, intermediates: true });
-  return makeEntry(path, null, 'App files', localRootId);
+  return makeEntry(path, null, 'Samuel Mode', localRootId);
+}
+
+function sharedStorageRoot(uri: string | null | undefined): Entry | null {
+  return uri ? makeEntry(new Directory(uri), null, 'Phone storage', deviceRootId) : null;
+}
+
+function grantedFolder(grant: FolderGrant, previous?: Entry): Entry {
+  const path = new Directory(grant.uri);
+  return { ...makeEntry(path, null, undefined, previous?.id), bookmark: grant.bookmark ?? previous?.bookmark };
+}
+
+export async function deviceHome(savedHome?: Entry | null): Promise<Entry | null> {
+  if (Platform.OS === 'android') return sharedStorageRoot(await storageAccess?.getHome?.());
+  if (!savedHome?.folder) return null;
+  return resolveEntry(savedHome).catch(() => null);
+}
+
+export async function requestDeviceHome(): Promise<Entry | null> {
+  if (Platform.OS !== 'android' || !storageAccess?.requestHome) return pickFolder();
+  if (Number(Platform.Version) < 30 && !await storageAccess.getHome?.()) {
+    await PermissionsAndroid.requestMultiple([
+      PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE,
+      PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
+    ]);
+  }
+  return sharedStorageRoot(await storageAccess.requestHome());
 }
 
 export async function pickFolder(): Promise<Entry | null> {
   try {
+    if (Platform.OS === 'ios' && storageAccess?.pickFolder) {
+      const granted = await storageAccess.pickFolder();
+      return granted ? grantedFolder(granted) : null;
+    }
     const path = await Directory.pickDirectoryAsync();
-    const local = await appRoot();
-    if (identity(path.uri) === identity(local.uri)) return local;
     return makeEntry(path, null);
   } catch (error) {
     if (error instanceof Error && /picking .*cancel|picker .*cancel/i.test(error.message)) return null;
@@ -151,7 +200,7 @@ export async function pickFolder(): Promise<Entry | null> {
 
 export async function listEntries(folder: Entry): Promise<Entry[]> {
   const path = directory(folder);
-  if (!path.exists) throw new Error(`${folder.name} is unavailable. Open its location again in Places.`);
+  if (!path.exists) throw new Error(`${folder.name} is unavailable. Open its location again from cd.`);
   const children = path.list();
 
   // Some providers use opaque document IDs. Leaf folders can supply their
@@ -191,8 +240,18 @@ async function follow(folder: Entry, parts: string[]): Promise<Entry> {
 
 export async function resolveEntry(entry: Entry): Promise<Entry> {
   const root = entryRoot(entry);
-  const location = root.id === localRootId ? await appRoot() : root;
-  if (!directory(location).exists) throw new Error(`Open ${location.name} again in Places.`);
+  let location = root;
+  if (root.id === localRootId) location = await appRoot();
+  if (root.id === deviceRootId) {
+    const home = await deviceHome();
+    if (!home) throw new Error('Allow access to phone storage first.');
+    location = home;
+  }
+  if (!directory(location).exists && root.bookmark && storageAccess?.restoreFolder) {
+    const granted = await storageAccess.restoreFolder(root.bookmark);
+    if (granted) location = grantedFolder(granted, root);
+  }
+  if (!directory(location).exists) throw new Error(`Open ${location.name} again from cd.`);
   return follow(location, relativeNames(entry, root));
 }
 
@@ -260,6 +319,9 @@ async function expectAvailable(folder: Entry, name: string): Promise<void> {
 
 export async function createFolder(folder: Entry, name: string): Promise<Entry> {
   await expectAvailable(folder, name);
+  if (entryRoot(folder).id === deviceRootId && storageAccess?.createSharedChild) {
+    return createdEntry(new Directory(storageAccess.createSharedChild(folder.uri, name, true)), folder, name);
+  }
   const parent = directory(folder);
   if (parent.uri.startsWith('content://')) {
     return createdEntry(parent.createDirectory(name), folder, name);
@@ -462,7 +524,8 @@ export async function uriForSharing(entry: Entry): Promise<string> {
 }
 
 export async function previewEntry(entry: Entry): Promise<void> {
-  await file(entry).preview({ title: entry.name, mimeType: entry.mime });
+  const target = entryRoot(entry).id === deviceRootId ? new File(await uriForSharing(entry)) : file(entry);
+  await target.preview({ title: entry.name, mimeType: entry.mime });
 }
 
 type StateRecord<T> = { revision: number; value: T };

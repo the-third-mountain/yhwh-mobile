@@ -1,5 +1,6 @@
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import { shareAsync } from 'expo-sharing';
 import { PermissionsAndroid, Platform } from 'react-native';
 import storageAccess, { type FolderGrant } from '../modules/yhwh-storage-access/src/YhwhStorageAccessModule';
 
@@ -23,6 +24,25 @@ const maxTextBytes = 2 * 1024 * 1024;
 const localRootId = 'app-files';
 const deviceRootId = 'device-storage';
 const externalStorageProvider = 'com.android.externalstorage.documents';
+const pdfMime = 'application/pdf';
+const imageTypes = new Map(Object.entries({
+  apng: 'image/apng',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  ico: 'image/x-icon',
+  jfif: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  webp: 'image/webp',
+}));
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const markdownName = /\.(?:md|markdown|mdown)$/i;
 const textName = /(?:^\.(?:env|gitignore|gitattributes|editorconfig)$|^(?:readme|license|copying|authors|makefile|dockerfile)$|\.(?:txt|md|markdown|mdown|json|jsonc|yaml|yml|toml|ini|cfg|conf|log|csv|tsv|xml|html?|css|js|jsx|ts|tsx|mjs|cjs|py|sh|bash|zsh|fish|rb|rs|go|java|kt|swift|c|h|cpp|hpp|sql|rtf|tex|nix|diff|patch|org|rst|srt)$)/i;
@@ -49,6 +69,10 @@ function labelFor(path: File | Directory): string {
 }
 
 function mimeFor(name: string): string {
+  const extension = /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
+  if (extension === 'pdf') return pdfMime;
+  const image = extension ? imageTypes.get(extension) : undefined;
+  if (image) return image;
   if (markdownName.test(name)) return 'text/markdown';
   if (/\.json$/i.test(name)) return 'application/json';
   if (/\.csv$/i.test(name)) return 'text/csv';
@@ -351,6 +375,14 @@ export function isText(entry: Entry): boolean {
   return !entry.folder && (entry.mime.startsWith('text/') || textName.test(entry.name));
 }
 
+export function isPdf(entry: Entry): boolean {
+  return !entry.folder && (entry.mime.toLowerCase() === pdfMime || /\.pdf$/i.test(entry.name));
+}
+
+export function isImage(entry: Entry): boolean {
+  return !entry.folder && (entry.mime.toLowerCase().startsWith('image/') || mimeFor(entry.name).startsWith('image/'));
+}
+
 export async function readText(entry: Entry): Promise<string> {
   const target = file(entry);
   if ((target.size ?? 0) > maxTextBytes) {
@@ -523,9 +555,53 @@ export async function uriForSharing(entry: Entry): Promise<string> {
   }
 }
 
+function openingMime(entry: Entry): string {
+  if (isPdf(entry)) return pdfMime;
+  return entry.mime && entry.mime !== binaryMime ? entry.mime : mimeFor(entry.name);
+}
+
+async function previewTarget(entry: Entry): Promise<File> {
+  const source = file(entry);
+  if (!source.exists) throw new Error(`${entry.name} is no longer available.`);
+  // Expo's FileProvider only serves the app's internal files and cache. A document
+  // provider URI is shareable as-is, while a raw phone-storage path needs staging.
+  return entryRoot(entry).id === deviceRootId ? new File(await uriForSharing(entry)) : source;
+}
+
+async function launchAndroidViewer(entry: Entry, target: File, chooser: boolean): Promise<boolean> {
+  if (Platform.OS !== 'android' || !storageAccess?.openFile) return false;
+  const mime = openingMime(entry);
+  const fromProvider = target.uri.startsWith('content://');
+  let launched = await storageAccess.openFile(fromProvider ? target.uri : target.contentUri, mime, chooser);
+  if (launched === 'cannot-grant' && fromProvider) {
+    // Some providers allow this app to read a document but prohibit forwarding its URI.
+    const staged = new File(await uriForSharing(entry));
+    launched = await storageAccess.openFile(staged.contentUri, mime, chooser);
+  }
+  if (launched === 'cannot-grant') throw new Error(`Could not give the viewer read access to ${entry.name}.`);
+  if (launched === 'no-handler') throw new Error(`No installed app can open ${entry.name}.`);
+  return true;
+}
+
 export async function previewEntry(entry: Entry): Promise<void> {
-  const target = entryRoot(entry).id === deviceRootId ? new File(await uriForSharing(entry)) : file(entry);
-  await target.preview({ title: entry.name, mimeType: entry.mime });
+  const target = await previewTarget(entry);
+  if (await launchAndroidViewer(entry, target, false)) return;
+  const mimeType = openingMime(entry);
+  if (!await target.canPreview({ mimeType })) {
+    throw new Error(`The system cannot preview ${entry.name}. Try Open in.`);
+  }
+  await target.preview({ title: entry.name, mimeType });
+}
+
+export async function openEntryIn(entry: Entry): Promise<void> {
+  if (Platform.OS === 'android' && storageAccess?.openFile) {
+    await launchAndroidViewer(entry, await previewTarget(entry), true);
+    return;
+  }
+  const uri = await uriForSharing(entry);
+  const mime = openingMime(entry);
+  if (Platform.OS === 'ios' && await storageAccess?.openIn?.(uri, mime)) return;
+  await shareAsync(uri, { mimeType: mime, dialogTitle: 'Open in' });
 }
 
 type StateRecord<T> = { revision: number; value: T };

@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { Archive, File, FileCode, FileImage, FileMusic, FileText, FileVideo, Folder, MoreVertical } from 'lucide-react-native';
+import { Archive, CheckCircle2, Circle, File, FileCode, FileImage, FileMusic, FileText, FileVideo, Folder, MoreVertical } from 'lucide-react-native';
 import { useLayoutEffect, useRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { Entry } from './files';
@@ -24,7 +24,7 @@ function sizeLabel(size: number | null) {
   return (size / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-export function FileList({ entries, list, loading, empty, error, grid, search, rename, onPress, onMore, onRefresh }: {
+export function FileList({ entries, list, loading, empty, error, grid, search, rename, selection, onPress, onMore, onSelect, onRefresh }: {
   entries: Entry[];
   list: string;
   loading: boolean;
@@ -33,8 +33,10 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
   grid: boolean;
   search: boolean;
   rename?: InlineRename;
+  selection: ReadonlySet<string>;
   onPress: (entry: Entry) => void;
   onMore: (entry: Entry) => void;
+  onSelect: (entry: Entry) => void;
   onRefresh: () => void;
 }) {
   const { width } = useWindowDimensions();
@@ -54,7 +56,7 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
       numColumns={columns} keyExtractor={entry => entry.id}
       keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={colors.lavender} />}
-      contentContainerStyle={file.content}
+      contentContainerStyle={file.content} extraData={selection}
       ListEmptyComponent={loading ? <ActivityIndicator color={colors.lavender} style={{ padding: 24 }} /> :
         <Text style={styles.message}>{error || empty}</Text>}
       renderItem={({ item }) => {
@@ -62,6 +64,7 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
         const tint = item.folder ? colors.gold : colors.lavender;
         const detail = search && item.parent ? item.parent.name : item.folder ? 'Folder' : sizeLabel(item.size);
         const editing = rename?.entry.id === item.id ? rename : undefined;
+        const checked = selection.has(item.id);
         const targetStyle = [file.target, grid && file.tileTarget];
         const itemContent = <>
           <View style={[file.glyph, { backgroundColor: item.folder ? '#3b3129' : colors.selected }]}>
@@ -77,14 +80,18 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
           </View>
         </>;
         return (
-          <View style={[file.row, grid && file.tile]}>
+          <View style={[file.row, grid && file.tile, checked && file.checked]}>
             {editing ? <View style={targetStyle}>{itemContent}</View> : (
-              <Pressable accessibilityRole="button" accessibilityLabel={item.name} onPress={() => onPress(item)}
-                onLongPress={() => onMore(item)} style={({ pressed }) => [...targetStyle, pressed && styles.highlight]}>
+              <Pressable accessibilityRole="button" accessibilityLabel={item.name}
+                accessibilityState={{ selected: checked }} onPress={() => selection.size ? onSelect(item) : onPress(item)}
+                onLongPress={() => onSelect(item)} style={({ pressed }) => [...targetStyle, pressed && styles.highlight]}>
                 {itemContent}
               </Pressable>
             )}
-            <IconButton icon={MoreVertical} label={'Actions for ' + item.name} disabled={!!editing} onPress={() => onMore(item)} />
+            {selection.size ? (
+              <IconButton icon={checked ? CheckCircle2 : Circle} label={(checked ? 'Deselect ' : 'Select ') + item.name}
+                active={checked} onPress={() => onSelect(item)} />
+            ) : <IconButton icon={MoreVertical} label={'Actions for ' + item.name} disabled={!!editing} onPress={() => onMore(item)} />}
           </View>
         );
       }}
@@ -98,6 +105,7 @@ const file = StyleSheet.create({
     flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 67,
     borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
   },
+  checked: { backgroundColor: colors.selected, borderRadius: 10 },
   target: {
     flex: 1, minHeight: 66, flexDirection: 'row', alignItems: 'center',
     gap: 13, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 11,

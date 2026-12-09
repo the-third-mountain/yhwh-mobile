@@ -1,6 +1,6 @@
 {
   "name": "yhwh-mobile",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "main": "index.ts",
   "dependencies": {
     "@expo/ui": "~58.1.1",
@@ -15,6 +15,7 @@
     "expo-sharing": "~58.0.24",
     "expo-status-bar": "~58.0.6",
     "expo-video": "~58.0.14",
+    "fflate": "^0.8.4",
     "lucide-react-native": "^1.89.0",
     "markdown-it": "^15.0.3",
     "react": "19.3.0",

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 public final class YhwhStorageAccessModule: Module {
   private var folderPicker: FolderPicker?
+  private var openInMenu: OpenInMenu?
   private var openScopes: [String: URL] = [:]
 
   public func definition() -> ModuleDefinition {
@@ -61,6 +62,27 @@ public final class YhwhStorageAccessModule: Module {
       return open(url, bookmark: stale ? nil : bookmark)
     }.runOnQueue(.main)
 
+    AsyncFunction("openIn") { (fileUri: URL, mimeType: String) -> Bool in
+      MainActor.assumeIsolated {
+        guard fileUri.isFileURL, FileManager.default.isReadableFile(atPath: fileUri.path),
+              let presenter = self.appContext?.utilities?.currentViewController(),
+              let view = presenter.viewIfLoaded, view.window != nil,
+              !presenter.isBeingDismissed else {
+          return false
+        }
+
+        let menu = OpenInMenu(url: fileUri, mimeType: mimeType) { [weak self] in
+          self?.openInMenu = nil
+        }
+        self.openInMenu = menu
+        let presented = menu.present(in: view)
+        if !presented {
+          self.openInMenu = nil
+        }
+        return presented
+      }
+    }.runOnQueue(.main)
+
     OnDestroy {
       for url in openScopes.values {
         url.stopAccessingSecurityScopedResource()
@@ -82,6 +104,31 @@ public final class YhwhStorageAccessModule: Module {
       response["bookmark"] = data.base64EncodedString()
     }
     return response
+  }
+}
+
+@MainActor
+private final class OpenInMenu: NSObject, UIDocumentInteractionControllerDelegate {
+  private let controller: UIDocumentInteractionController
+  private let onDismiss: () -> Void
+
+  init(url: URL, mimeType: String, onDismiss: @escaping () -> Void) {
+    controller = UIDocumentInteractionController(url: url)
+    self.onDismiss = onDismiss
+    super.init()
+    controller.delegate = self
+    if let type = UTType(mimeType: mimeType), type != .data {
+      controller.uti = type.identifier
+    }
+  }
+
+  func present(in view: UIView) -> Bool {
+    let anchor = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+    return controller.presentOpenInMenu(from: anchor, in: view, animated: true)
+  }
+
+  func documentInteractionControllerDidDismissOpenInMenu(_ controller: UIDocumentInteractionController) {
+    onDismiss()
   }
 }
 

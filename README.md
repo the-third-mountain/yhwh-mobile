@@ -4,6 +4,10 @@ YHWH is a local file manager and text editor for Android and iOS. On the welcome
 
 The top-left button opens a file tree for the current location. **creat** opens a new Markdown file with its title selected. **mkdir** selects the new folder name in the list or drawer where you created it. Both use **Nameless**, then **Nameless 1**, and so on as needed. Tap the body to start writing, or tap a Nameless title later to rename it. Use the file menu to switch between reading and source mode, pin a file, or manage it.
 
+Tap a PDF or another document type to open it in the system viewer. **Open in** in the file menu lets you choose an app. Tap a picture to open the gallery, then swipe or use the thumbnail strip to see other pictures in its folder.
+
+Touch and hold a file or folder to select it. The bottom bar offers **Copy**, **Cut**, **Delete**, **Rename**, and **More**. After Copy or Cut, browse to the destination and use the paste bar. **More** includes file properties, bookmarks, and ZIP compression.
+
 ## Storage
 
 On Android, allow YHWH's **All files access** in the system settings to open primary shared storage as home. The Android storage picker can also grant individual folders. On iOS, choose a home folder in Files. YHWH remembers the grant when the provider supports bookmarks. Use **cd → Add a device folder** to add more locations.

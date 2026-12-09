@@ -1,28 +1,32 @@
 import { shareAsync } from 'expo-sharing';
 import {
-  ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bookmark, ChevronLeft, ChevronRight, ClipboardPaste,
-  Clock, Code2, Copy, EllipsisVertical, Eye, FilePenLine, Folder, FolderInput, FolderOpen,
+  Archive, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bookmark, CheckSquare, ChevronLeft, ChevronRight,
+  Clock, Code2, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, FilePenLine, Folder, FolderInput, FolderOpen,
   FolderPlus, Grid2X2, HardDrive, House, Image as Picture, List, PanelLeftOpen, Pencil, Pin, Plus, Shield,
-  RefreshCw, Search, Settings, Share2, Trash2, Type, Upload, X,
+  Info, RefreshCw, Scissors, Search, Settings, Share2, Trash2, Type, Upload, X,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable,
+  ActivityIndicator, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable,
   ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import Animated, { ReduceMotion, useAnimatedStyle, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { archiveEntries } from './archive';
 import { FileList } from './browser';
 import { CreatedDocumentEntrance, DocumentPane, type Document } from './document';
 import { FileDrawer } from './file-drawer';
+import { FileProperties } from './file-properties';
+import { Gallery } from './gallery';
 import {
   appRoot, copyEntry, deleteEntry, deviceHome, entryRoot, importFiles, isAppEntry, isSandboxLocation, isSessionFolder,
-  isText, isWithin, listEntries, loadState, moveEntry, pickFolder, previewEntry, readText, remapEntry,
+  isImage, isPdf, isText, isWithin, listEntries, loadState, moveEntry, openEntryIn, pickFolder, previewEntry, readText, remapEntry,
   renameEntry, requestDeviceHome, resolveEntry, saveState, searchEntries, sortEntries, uriForSharing, writeText,
   type Entry, type Sort,
 } from './files';
 import { quickCreate } from './quick-create';
 import { namelessRed, RenameField } from './rename-field';
+import { PasteBar, SelectionOverflow, SelectionToolbar } from './selection-toolbar';
 import { colors, IconButton, RowAction, Sheet, styles } from './ui';
 import { Welcome } from './welcome';
 
@@ -32,20 +36,25 @@ type Preferences = {
   reading: boolean; inscriptions: boolean; fontSize: number; samuel: boolean;
 };
 type SavedState = {
-  preferences: Preferences; bookmarks: Entry[]; recent: Entry[];
+  preferences: Preferences; bookmarks: Entry[]; recent: Entry[]; pins: Entry[];
   home?: Entry; startup?: Entry; samuelStartup?: Entry;
 };
 type EditName = { entry: Entry; surface: 'title' | 'list' | 'drawer'; draft: string };
 type NameChange = { entry: Entry; name: string };
+type EntryChange = { before: Entry; after?: Entry };
+type Transfer = 'copy' | 'move';
+type Clipboard = { entries: Entry[]; transfer: Transfer };
+type GalleryState = { images: Entry[]; initialId: string };
 type Menu =
   | { type: 'browse' | 'new' | 'settings' | 'sort' | 'startup' }
-  | { type: 'entry' | 'document'; entry: Entry }
-  | { type: 'name'; entry: Entry }
-  | { type: 'move'; entry: Entry; destination: Entry };
+  | { type: 'entry' | 'document' | 'photo'; entry: Entry }
+  | { type: 'name' | 'properties'; entry: Entry }
+  | { type: 'archive'; entries: Entry[]; destination: Entry }
+  | { type: 'destination'; entries: Entry[]; transfer: Transfer; destination: Entry };
 
 const initial: SavedState = {
   preferences: { sort: 'name', ascending: true, grid: false, hidden: false, reading: true, inscriptions: true, fontSize: 16, samuel: false },
-  bookmarks: [], recent: [],
+  bookmarks: [], recent: [], pins: [],
 };
 
 const tabs = [
@@ -79,6 +88,10 @@ function noteTitle(entry: Entry) {
   return entry.name.replace(/\.md$/i, '');
 }
 
+function selectionRoots(entries: Entry[]) {
+  return entries.filter(entry => !entries.some(other => other.id !== entry.id && isWithin(entry, other)));
+}
+
 export function FilesScreen() {
   const [local, setLocal] = useState<Entry>();
   const [device, setDevice] = useState<Entry>();
@@ -96,7 +109,11 @@ export function FilesScreen() {
   const [name, setName] = useState('');
   const [moveFolders, setMoveFolders] = useState<Entry[]>([]);
   const [moveError, setMoveError] = useState('');
-  const [clipboard, setClipboard] = useState<Entry>();
+  const [propertyCount, setPropertyCount] = useState<number>();
+  const [clipboard, setClipboard] = useState<Clipboard>();
+  const [selection, setSelection] = useState<Entry[]>([]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [gallery, setGallery] = useState<GalleryState>();
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Entry[]>([]);
@@ -159,6 +176,7 @@ export function FilesScreen() {
       samuelStartup: saved.samuelStartup,
       bookmarks: saved.bookmarks.filter(entry => !isSessionFolder(entry)),
       recent: saved.recent.filter(entry => !isSessionFolder(entry)),
+      pins: saved.pins.filter(entry => !isSessionFolder(entry)),
     }).catch(error => console.warn('Could not save file preferences', error));
   }, [initialized, saved]);
 
@@ -182,7 +200,7 @@ export function FilesScreen() {
     return () => { active = false; controller.abort(); };
   }, [folder, query, revision]);
 
-  const destination = menu?.type === 'move' ? menu.destination : undefined;
+  const destination = menu?.type === 'destination' ? menu.destination : undefined;
   useEffect(() => {
     if (!destination) return;
     let active = true;
@@ -193,6 +211,15 @@ export function FilesScreen() {
     }, error => { if (active) setMoveError(String(error)); });
     return () => { active = false; };
   }, [destination]);
+
+  const properties = menu?.type === 'properties' ? menu.entry : undefined;
+  useEffect(() => {
+    setPropertyCount(undefined);
+    if (!properties?.folder) return;
+    let active = true;
+    listEntries(properties).then(items => { if (active) setPropertyCount(items.length); }, () => {});
+    return () => { active = false; };
+  }, [properties]);
 
   useEffect(() => {
     progress.set(withTiming(drawer ? 1 : 0, {
@@ -226,7 +253,25 @@ export function FilesScreen() {
     pending?.();
   }
 
+  function clearSelection() {
+    setMoreOpen(false);
+    setSelection([]);
+  }
+
+  function selectEntry(entry: Entry) {
+    if (!entry.parent) {
+      rowMenu(entry);
+      return;
+    }
+    Keyboard.dismiss();
+    finishInlineName();
+    setSelection(current => current.some(item => item.id === entry.id)
+      ? current.filter(item => item.id !== entry.id)
+      : [...current, entry]);
+  }
+
   function goTo(target: Entry, keepDrawer = false) {
+    clearSelection();
     finishInlineName();
     setFolder(target);
     setAtWelcome(false);
@@ -243,6 +288,7 @@ export function FilesScreen() {
   }
 
   function goWelcome() {
+    clearSelection();
     finishInlineName();
     setAtWelcome(true);
     setSection('Browse');
@@ -267,6 +313,7 @@ export function FilesScreen() {
   }
 
   function openCollection(section: 'Places' | 'Recent') {
+    clearSelection();
     finishInlineName();
     setDrawer(false);
     leaveSearch();
@@ -330,37 +377,60 @@ export function FilesScreen() {
     ]);
   }
 
-  async function loadDocument(input: Entry, mode: Document['mode'], tab = section) {
-    const entry = await resolveEntry(input);
-    const editable = isText(entry);
-    const original = editable ? await readText(entry) : '';
-    const mediaUri = editable ? undefined : await uriForSharing(entry);
-    const instance = ++documentSequence.current;
-    setDocuments(previous => ({
-      ...previous, [tab]: { entry, original, draft: original, mode: editable ? mode : 'read', mediaUri, instance },
-    }));
+  function rememberOpened(entry: Entry) {
     setSaved(previous => ({ ...previous, recent: addLocation(previous.recent, entry, 30) }));
+  }
+
+  async function loadDocument(entry: Entry, mode: Document['mode'], tab = section) {
+    const original = await readText(entry);
+    const instance = ++documentSequence.current;
+    setDocuments(previous => ({ ...previous, [tab]: { entry, original, draft: original, mode, instance } }));
+    rememberOpened(entry);
     if (tab === 'Browse') setAtWelcome(false);
     leaveSearch();
     setDrawer(false);
   }
 
-  function openEntry(entry: Entry) {
-    if (!inScope(entry, prefs.samuel)) return;
-    if (entry.folder) {
-      void run(async () => goTo(await resolveEntry(entry)));
-      return;
-    }
-    if (tabDocument?.entry.id === entry.id) {
-      if (section === 'Browse') setAtWelcome(false);
-      updateDocument({ parked: false });
-      setDrawer(false);
-      leaveSearch();
-      return;
-    }
-    const open = () => void run(() => loadDocument(entry, prefs.reading ? 'read' : 'source'));
-    if (tabDocument) confirmDiscard(tabDocument, open);
-    else open();
+  async function showGallery(entry: Entry) {
+    const siblings = entry.parent ? await listEntries(entry.parent).catch(() => [entry]) : [entry];
+    const images = sortEntries(siblings.filter(item => isImage(item) &&
+      (item.id === entry.id || visible(item, prefs.hidden))), prefs.sort, prefs.ascending);
+    if (!images.some(image => image.id === entry.id)) images.unshift(entry);
+    leaveSearch();
+    setDrawer(false);
+    setGallery({ images, initialId: entry.id });
+    rememberOpened(entry);
+  }
+
+  async function openSystem(entry: Entry, choose = false) {
+    await (choose ? openEntryIn(entry) : previewEntry(entry));
+    rememberOpened(entry);
+  }
+
+  function openEntry(input: Entry) {
+    if (!inScope(input, prefs.samuel)) return;
+    void run(async () => {
+      const entry = await resolveEntry(input);
+      if (entry.folder) {
+        goTo(entry);
+      } else if (isPdf(entry)) {
+        await openSystem(entry);
+      } else if (isImage(entry)) {
+        await showGallery(entry);
+      } else if (!isText(entry)) {
+        await openSystem(entry);
+      } else if (tabDocument?.entry.id === entry.id) {
+        if (section === 'Browse') setAtWelcome(false);
+        updateDocument({ parked: false });
+        setDrawer(false);
+        leaveSearch();
+      } else {
+        const mode = prefs.reading ? 'read' : 'source';
+        if (tabDocument && tabDocument.draft !== tabDocument.original) {
+          confirmDiscard(tabDocument, () => void run(() => loadDocument(entry, mode), true));
+        } else await loadDocument(entry, mode);
+      }
+    });
   }
 
   function closeDocument() {
@@ -378,6 +448,9 @@ export function FilesScreen() {
 
   function goBack() {
     if (menu) { setMenu(undefined); return true; }
+    if (moreOpen) { setMoreOpen(false); return true; }
+    if (gallery) { setGallery(undefined); return true; }
+    if (selection.length) { clearSelection(); return true; }
     if (drawer) { closeDrawer(); return true; }
     if (searching) { leaveSearch(); return true; }
     if (document) { closeDocument(); return true; }
@@ -416,52 +489,65 @@ export function FilesScreen() {
     }));
   }
 
-  async function remap(before: Entry, after?: Entry) {
+  async function remapEntries(changes: EntryChange[]) {
+    if (changes.length === 0) return;
     const link = async (item?: Entry) => {
-      if (!item || !isWithin(item, before)) return item;
-      return after ? remapEntry(item, before, after).catch(() => undefined) : undefined;
+      if (!item) return undefined;
+      const change = changes.find(({ before }) => isWithin(item, before));
+      if (!change) return item;
+      return change.after ? remapEntry(item, change.before, change.after).catch(() => undefined) : undefined;
     };
-    const [bookmarks, recent, current, copied, startup, samuelStartup, ...updatedDocs] = await Promise.all([
-      Promise.all(saved.bookmarks.map(link)), Promise.all(saved.recent.map(link)),
-      link(folder), link(clipboard), link(saved.startup), link(saved.samuelStartup),
+    const links = async (items: Entry[]) => (await Promise.all(items.map(link)))
+      .filter((item): item is Entry => item !== undefined);
+    const [bookmarks, recent, pins, current, copied, startup, samuelStartup, ...updatedDocs] = await Promise.all([
+      links(saved.bookmarks), links(saved.recent), links(saved.pins), link(folder), links(clipboard?.entries ?? []),
+      link(saved.startup), link(saved.samuelStartup),
       ...tabs.map(async ({ label }) => {
         const doc = documents[label];
-        if (!doc) return undefined;
-        const entry = await link(doc.entry);
-        const mediaUri = entry && doc.mediaUri && entry.id !== doc.entry.id
-          ? await uriForSharing(entry).catch(() => doc.mediaUri)
-          : doc.mediaUri;
-        return { instance: doc.instance, entry, mediaUri };
+        return doc ? { instance: doc.instance, entry: await link(doc.entry) } : undefined;
       }),
     ]);
-    setSaved(state => ({
-      ...state, bookmarks: bookmarks.filter(item => item !== undefined), recent: recent.filter(item => item !== undefined),
-      startup, samuelStartup,
-    }));
-    if (folder && isWithin(folder, before)) {
-      setFolder(latest => latest?.id === folder.id ? current ?? before.parent ?? home : latest);
+    setSaved(state => ({ ...state, bookmarks, recent, pins, startup, samuelStartup }));
+    if (folder && changes.some(({ before }) => isWithin(folder, before))) {
+      setFolder(latest => latest?.id === folder.id ? current ?? folder.parent ?? home : latest);
     }
-    setClipboard(copied);
+    if (clipboard) setClipboard(copied.length ? { ...clipboard, entries: copied } : undefined);
     setDocuments(latest => {
       const next = { ...latest };
       tabs.forEach(({ label }, index) => {
         const current = latest[label];
         const remapped = updatedDocs[index];
         if (current && remapped && current.instance === remapped.instance) {
-          next[label] = remapped.entry ? { ...current, entry: remapped.entry, mediaUri: remapped.mediaUri } : undefined;
+          next[label] = remapped.entry ? { ...current, entry: remapped.entry } : undefined;
         }
       });
       return next;
     });
   }
 
-  function remove(entry: Entry) {
-    closeMenuThen(() => Alert.alert('Delete ' + entry.name + '?', entry.folder ? 'This also deletes its contents.' : undefined, [
+  async function remap(before: Entry, after?: Entry) {
+    await remapEntries([{ before, after }]);
+  }
+
+  function remove(items: Entry[]) {
+    setMoreOpen(false);
+    const targets = selectionRoots(items).filter(item => item.parent);
+    if (!targets.length) return;
+    const title = targets.length === 1 ? 'Delete ' + targets[0].name + '?' : 'Delete ' + targets.length + ' items?';
+    closeMenuThen(() => Alert.alert(title, targets.some(item => item.folder) ? 'This also deletes folder contents.' : undefined, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => void run(async () => {
-        await deleteEntry(entry);
-        await remap(entry);
-        refresh();
+        const changes: EntryChange[] = [];
+        try {
+          for (const before of targets) {
+            await deleteEntry(await resolveEntry(before));
+            changes.push({ before });
+          }
+        } finally {
+          await remapEntries(changes);
+          setSelection(current => current.filter(item => !changes.some(({ before }) => isWithin(item, before))));
+          refresh();
+        }
       }) },
     ]));
   }
@@ -558,20 +644,141 @@ export function FilesScreen() {
     });
   }
 
-  function chooseMove(entry: Entry) {
-    if (entry.parent) setMenu({ type: 'move', entry, destination: entry.parent });
+  function toClipboard(items: Entry[], transfer: Transfer) {
+    setClipboard({ entries: selectionRoots(items), transfer });
+    clearSelection();
+    setMenu(undefined);
+  }
+
+  async function transferEntries(items: Entry[], target: Entry, transfer: Transfer, fromClipboard = false) {
+    const destination = await resolveEntry(target);
+    const changes: EntryChange[] = [];
+    const completed = new Set<string>();
+    try {
+      for (const before of selectionRoots(items)) {
+        const entry = await resolveEntry(before);
+        if (transfer === 'move') changes.push({ before, after: await moveEntry(entry, destination) });
+        else await copyEntry(entry, destination);
+        completed.add(before.id);
+      }
+    } finally {
+      await remapEntries(changes);
+      if (fromClipboard && transfer === 'move') {
+        const remaining = items.filter(entry => !completed.has(entry.id));
+        setClipboard(remaining.length ? { entries: remaining, transfer } : undefined);
+      }
+      setMoreOpen(false);
+      setSelection(current => current.filter(item => !completed.has(item.id)));
+      refresh();
+    }
+  }
+
+  function pasteIntoFolder() {
+    if (!folder || !clipboard) return;
+    closeMenuThen(() => void run(() => transferEntries(clipboard.entries, folder, clipboard.transfer, true)));
+  }
+
+  function chooseDestination(items: Entry[], transfer: Transfer) {
+    const destination = items[0]?.parent ?? folder;
+    if (!destination) return;
+    setMoreOpen(false);
+    setMenu({ type: 'destination', entries: items, transfer, destination });
+  }
+
+  function chooseArchive(items: Entry[]) {
+    const destination = items[0]?.parent ?? folder;
+    if (!destination) return;
+    setName(items.length === 1 ? items[0].name + '.zip' : 'Archive.zip');
+    setMoreOpen(false);
+    setMenu({ type: 'archive', entries: selectionRoots(items), destination });
+  }
+
+  function submitArchive() {
+    if (menu?.type !== 'archive' || !name.trim()) return;
+    const filename = name.trim();
+    const { entries, destination } = menu;
+    void run(async () => {
+      await archiveEntries(entries, destination, /\.zip$/i.test(filename) ? filename : filename + '.zip');
+      clearSelection();
+      setMenu(undefined);
+      refresh();
+    });
+  }
+
+  function togglePin(items: Entry[]) {
+    const unpin = items.every(item => saved.pins.some(pin => pin.id === item.id));
+    setSaved(state => {
+      const pins = state.pins.filter(pin => !items.some(item => item.id === pin.id));
+      return { ...state, pins: unpin ? pins : [...items, ...pins] };
+    });
+    setMoreOpen(false);
+    setMenu(undefined);
+  }
+
+  function hide(item: Entry) {
+    const name = item.name.startsWith('.') ? item.name.slice(1) : '.' + item.name;
+    closeMenuThen(() => void run(async () => {
+      await remap(item, await renameEntry(item, name));
+      clearSelection();
+      refresh();
+    }));
   }
 
   function rowMenu(entry: Entry) { setMenu({ type: 'entry', entry }); }
+
+  function openIn(entry: Entry) {
+    setMoreOpen(false);
+    closeMenuThen(() => void run(async () => { await openSystem(await resolveEntry(entry), true); }));
+  }
+
+  function fileActions(items: Entry[], photoOnly = false) {
+    const item = items.length === 1 ? items[0] : undefined;
+    const mutable = !photoOnly && items.every(item => item.parent);
+    const pinned = items.every(item => saved.pins.some(pin => pin.id === item.id));
+    const bookmarked = item && saved.bookmarks.some(bookmark => bookmark.id === item.id);
+    return <>
+      {mutable && item && <RowAction icon={item.name.startsWith('.') ? Eye : EyeOff}
+        label={item.name.startsWith('.') ? 'Unhide' : 'Hide'} onPress={() => hide(item)} />}
+      {item && !item.folder && <>
+        <RowAction icon={Share2} label="Share" onPress={() => {
+          setMoreOpen(false);
+          closeMenuThen(() => void run(async () => {
+            const entry = await resolveEntry(item);
+            await shareAsync(await uriForSharing(entry), { mimeType: entry.mime });
+          }));
+        }} />
+        <RowAction icon={ExternalLink} label="Open in" onPress={() => openIn(item)} />
+      </>}
+      {item && !photoOnly && <RowAction icon={Bookmark} label={bookmarked ? 'Remove bookmark' : 'Add bookmark'}
+        onPress={() => { setMoreOpen(false); toggleBookmark(item); }} />}
+      {mutable && <RowAction icon={Archive} label="Compress to ZIP" onPress={() => chooseArchive(items)} />}
+      {mutable && <RowAction icon={Pin} label={pinned ? 'Unpin from top' : 'Pin to top'} onPress={() => togglePin(items)} />}
+      {item && !photoOnly && <RowAction icon={Search} label="Web search" onPress={() => {
+        setMoreOpen(false);
+        closeMenuThen(() => void run(() => Linking.openURL('https://www.google.com/search?q=' + encodeURIComponent(item.name))));
+      }} />}
+      {item && <RowAction icon={Info} label="Properties"
+        onPress={() => { setMoreOpen(false); setMenu({ type: 'properties', entry: item }); }} />}
+      {mutable && <>
+        <RowAction icon={FolderInput} label="Move to" onPress={() => chooseDestination(items, 'move')} />
+        <RowAction icon={Copy} label="Copy to" onPress={() => chooseDestination(items, 'copy')} />
+      </>}
+    </>;
+  }
 
   const root = folder ? entryRoot(folder) : home;
   const breadcrumb: Entry[] = [];
   for (let parent = folder; parent; parent = parent.parent ?? undefined) breadcrumb.unshift(parent);
   const places = saved.bookmarks.filter(entry => inScope(entry, prefs.samuel));
   const filtered = (query.trim() ? results : entries).filter(entry => visible(entry, prefs.hidden));
+  const pinIds = new Set(saved.pins.map(entry => entry.id));
   const contents = section === 'Places' ? places : section === 'Recent'
     ? saved.recent.filter(entry => inScope(entry, prefs.samuel))
-    : sortEntries(filtered, prefs.sort, prefs.ascending);
+    : sortEntries(filtered, prefs.sort, prefs.ascending)
+      .sort((first, second) => Number(pinIds.has(second.id)) - Number(pinIds.has(first.id)));
+  const selectionIds = new Set(selection.map(entry => entry.id));
+  const clipboardLabel = clipboard ? (clipboard.transfer === 'move' ? 'Move ' : 'Paste ') +
+    (clipboard.entries.length === 1 ? clipboard.entries[0].name : clipboard.entries.length + ' items') + ' here' : '';
   const onWelcome = atWelcome && section === 'Browse' && !searching;
   const showList = !document || searching;
   const title = document ? noteTitle(document.entry)
@@ -613,16 +820,21 @@ export function FilesScreen() {
 
   const editor = document && (
     <DocumentPane document={document} fontSize={prefs.fontSize} saving={busy}
-      onDraft={draft => updateDocument({ draft })} onSave={saveDocument}
-      onPreview={() => void run(() => previewEntry(document.entry))} />
+      onDraft={draft => updateDocument({ draft })} onSave={saveDocument} />
   );
   return (
     <KeyboardAvoidingView style={[screen.safe, { paddingTop: insets.top, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={screen.frame}>
-        <Animated.View style={[screen.main, contentStyle]} accessibilityElementsHidden={drawer}
-          importantForAccessibility={drawer ? 'no-hide-descendants' : 'auto'}>
-          <View style={screen.header}>
+        <Animated.View style={[screen.main, contentStyle]} accessibilityElementsHidden={drawer || !!gallery || moreOpen}
+          importantForAccessibility={drawer || gallery || moreOpen ? 'no-hide-descendants' : 'auto'}>
+          {selection.length > 0 ? (
+            <View style={screen.header}>
+              <IconButton icon={X} label="Clear selection" onPress={clearSelection} />
+              <Text accessibilityRole="header" style={screen.title}>{selection.length} selected</Text>
+              <IconButton icon={CheckSquare} label="Select all" onPress={() => setSelection(contents.filter(entry => !!entry.parent))} />
+            </View>
+          ) : <View style={screen.header}>
             <IconButton icon={PanelLeftOpen} label="Open file drawer" onPress={() => {
               if (!root) { openHome(); return; }
               Keyboard.dismiss(); setDrawer(true);
@@ -643,7 +855,7 @@ export function FilesScreen() {
             {searching ? <IconButton icon={X} label="Close search" onPress={leaveSearch} /> :
               <>
                 <IconButton icon={House} label="Home directory" onPress={openHome} />
-                {document && !document.mediaUri ?
+                {document ?
                   <IconButton icon={document.mode === 'source' ? BookOpen : Code2}
                     label={document.mode === 'source' ? 'Reading view' : 'Source mode'}
                     onPress={() => updateDocument({ mode: document.mode === 'source' ? 'read' : 'source' })} /> :
@@ -651,7 +863,7 @@ export function FilesScreen() {
                 <IconButton icon={EllipsisVertical} label={document ? 'File menu' : 'Browse menu'}
                   onPress={() => setMenu(document ? { type: 'document', entry: document.entry } : { type: 'browse' })} />
               </>}
-          </View>
+          </View>}
           {onWelcome ? <Welcome artwork={prefs.inscriptions} samuel={prefs.samuel}
             onPlaces={() => openCollection('Places')} onHome={openHome} /> : showList ? (
             <>
@@ -692,6 +904,7 @@ export function FilesScreen() {
                   search={!!query.trim()} error={section === 'Browse' ? loadError : undefined}
                   rename={editName?.surface === 'list' && editName.entry.parent?.id === folder?.id &&
                     section === 'Browse' && !searching ? inlineRename : undefined}
+                  selection={selectionIds} onSelect={selectEntry}
                   onPress={openEntry} onMore={rowMenu} onRefresh={refresh} />
                 {section === 'Places' && !prefs.samuel && <View style={screen.placesActions}>
                   <RowAction icon={FolderOpen} label="Add a device folder" onPress={attachFolder} />
@@ -701,7 +914,15 @@ export function FilesScreen() {
           ) : document.slide ? (
             <CreatedDocumentEntrance key={document.instance}>{editor}</CreatedDocumentEntrance>
           ) : <View key={document.instance} style={screen.list}>{editor}</View>}
-          <View style={screen.tabs}>
+          {clipboard && !selection.length && !document && !onWelcome && section === 'Browse' && (
+            <PasteBar label={clipboardLabel} onPaste={pasteIntoFolder} onClear={() => setClipboard(undefined)} />
+          )}
+          {selection.length > 0 ? (
+            <SelectionToolbar count={selection.length} onCopy={() => toClipboard(selection, 'copy')}
+              onCut={() => toClipboard(selection, 'move')} onDelete={() => remove(selection)}
+              onRename={() => { if (selection.length === 1) { promptRename(selection[0]); clearSelection(); } }}
+              moreOpen={moreOpen} onMore={() => setMoreOpen(open => !open)} />
+          ) : <View style={screen.tabs}>
             {tabs.map(({ label, command, icon: Icon }) => (
               <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === label }} key={label}
                 accessibilityLabel={atWelcome ? label : command} onPress={() => selectSection(label)}
@@ -730,7 +951,7 @@ export function FilesScreen() {
                 </Pressable>
               </>
             )}
-          </View>
+          </View>}
         </Animated.View>
         {root && <Animated.View pointerEvents={drawer ? 'auto' : 'none'}
           accessibilityElementsHidden={!drawer} importantForAccessibility={drawer ? 'auto' : 'no-hide-descendants'}
@@ -746,15 +967,26 @@ export function FilesScreen() {
         </Animated.View>}
         {drawer && <Pressable accessibilityRole="button" accessibilityLabel="Dismiss file drawer" onPress={closeDrawer}
           style={[screen.scrim, { left: drawerWidth }]} />}
+        {moreOpen && selection.length > 0 && (
+          <SelectionOverflow onClose={() => setMoreOpen(false)}>{fileActions(selection)}</SelectionOverflow>
+        )}
+        {gallery && (
+          <View style={StyleSheet.absoluteFill}>
+            <Gallery images={gallery.images} initialId={gallery.initialId}
+              onClose={() => setGallery(undefined)} onMore={entry => setMenu({ type: 'photo', entry })} />
+          </View>
+        )}
       </View>
       <Sheet open={!!menu} title={
-        menu?.type === 'entry' || menu?.type === 'document' ? menu.entry.name :
+        menu?.type === 'entry' || menu?.type === 'document' || menu?.type === 'photo' ? menu.entry.name :
           menu?.type === 'settings' ? 'Settings' : menu?.type === 'sort' ? 'Sort files' :
             menu?.type === 'startup' ? 'Startup folder' :
             menu?.type === 'name' ? 'Rename' :
-              menu?.type === 'move' ? 'Move to folder' : menu?.type === 'new' ? 'New' : 'Browse'
+              menu?.type === 'properties' ? 'Properties' : menu?.type === 'archive' ? 'Compress to ZIP' :
+                menu?.type === 'destination' ? (menu.transfer === 'move' ? 'Move to folder' : 'Copy to folder') :
+                  menu?.type === 'new' ? 'New' : 'Browse'
       } onClose={() => setMenu(undefined)} onAfterClose={finishMenuDismissal}
-        tall={menu?.type === 'settings' || menu?.type === 'move'}>
+        tall={menu?.type === 'settings' || menu?.type === 'destination' || menu?.type === 'entry'}>
         {menu?.type === 'new' && <View style={styles.group}>
           <RowAction icon={FilePenLine} label="creat" onPress={() => makeNew('file', 'list')} />
           <RowAction icon={FolderPlus} label="mkdir" onPress={() => makeNew('folder', 'list')} />
@@ -772,10 +1004,6 @@ export function FilesScreen() {
               onPress={() => toggleBookmark(folder)} />
             <RowAction icon={House} label={startup?.id === folder.id ? 'Use welcome at startup' : 'Open this folder at startup'}
               onPress={() => setStartup(startup?.id === folder.id ? undefined : folder)} />
-            {clipboard && <RowAction icon={ClipboardPaste} label={'Paste ' + clipboard.name} onPress={() => {
-              setMenu(undefined);
-              void run(async () => { await copyEntry(clipboard, folder); refresh(); });
-            }} />}
             <RowAction icon={RefreshCw} label="Refresh" onPress={() => { refresh(); setMenu(undefined); }} />
           </>}
           <RowAction icon={Upload} label="Import files" detail={folder?.name} onPress={importIntoFolder} />
@@ -824,57 +1052,54 @@ export function FilesScreen() {
               detail={startup?.id === entry.id ? 'Selected' : undefined}
               onPress={() => setStartup(entry)} />)}
         </View>}
-        {menu?.type === 'name' && (
+        {(menu?.type === 'name' || menu?.type === 'archive') && (
           <View style={screen.form}>
-            <Text style={styles.label}>Name</Text>
-            <TextInput accessibilityLabel="Name" value={name} onChangeText={setName}
+            <Text style={styles.label}>{menu.type === 'archive' ? 'Archive name' : 'Name'}</Text>
+            <TextInput accessibilityLabel={menu.type === 'archive' ? 'Archive name' : 'Name'}
+              value={name} onChangeText={setName}
               autoCapitalize="none" autoCorrect={false} placeholder="Name"
-              placeholderTextColor={colors.muted} style={screen.nameInput} onSubmitEditing={submitName} />
-            <Pressable disabled={!name.trim() || busy} accessibilityRole="button" onPress={submitName}
+              placeholderTextColor={colors.muted} style={screen.nameInput}
+              onSubmitEditing={menu.type === 'archive' ? submitArchive : submitName} />
+            <Pressable disabled={!name.trim() || busy} accessibilityRole="button"
+              onPress={menu.type === 'archive' ? submitArchive : submitName}
               style={[styles.button, (!name.trim() || busy) && { opacity: 0.4 }]}>
-              <Text style={styles.buttonText}>Rename</Text>
+              <Text style={styles.buttonText}>{menu.type === 'archive' ? 'Compress' : 'Rename'}</Text>
             </Pressable>
           </View>
         )}
+        {menu?.type === 'photo' && <View style={styles.group}>{fileActions([menu.entry], true)}</View>}
+        {menu?.type === 'properties' && <FileProperties entry={menu.entry} itemCount={propertyCount} />}
         {(menu?.type === 'document' || menu?.type === 'entry') && (() => {
           const { entry } = menu;
-          const bookmarked = saved.bookmarks.some(item => item.id === entry.id);
           return <>
             {menu.type === 'document' && document && <View style={styles.group}>
               <RowAction icon={X} label="Close file" onPress={() => closeMenuThen(closeDocument)} />
-              {!document.mediaUri && <>
-                <RowAction icon={BookOpen} label="Reading view" onPress={() => { updateDocument({ mode: 'read' }); setMenu(undefined); }} />
-                <RowAction icon={Code2} label="Source mode" onPress={() => { updateDocument({ mode: 'source' }); setMenu(undefined); }} />
-              </>}
+              <RowAction icon={BookOpen} label="Reading view" onPress={() => { updateDocument({ mode: 'read' }); setMenu(undefined); }} />
+              <RowAction icon={Code2} label="Source mode" onPress={() => { updateDocument({ mode: 'source' }); setMenu(undefined); }} />
               <RowAction icon={Pin} label={document.pinned ? 'Unpin file' : 'Pin file'}
                 onPress={() => { updateDocument({ pinned: !document.pinned }); setMenu(undefined); }} />
             </View>}
             <View style={styles.group}>
-              <RowAction icon={Bookmark} label={bookmarked ? 'Remove bookmark' : 'Bookmark'} onPress={() => toggleBookmark(entry)} />
+              {fileActions([entry])}
+            </View>
+            <View style={styles.group}>
               {entry.folder && <RowAction icon={House} label="Open this folder at startup" onPress={() => setStartup(entry)} />}
               {entry.parent && <>
                 <RowAction icon={Pencil} label="Rename" onPress={() => promptRename(entry)} />
-                <RowAction icon={FolderInput} label="Move to folder" onPress={() => chooseMove(entry)} />
-                <RowAction icon={Copy} label="Copy" onPress={() => { setClipboard(entry); setMenu(undefined); }} />
+                <RowAction icon={Copy} label="Copy" onPress={() => toClipboard([entry], 'copy')} />
+                <RowAction icon={Scissors} label="Cut" onPress={() => toClipboard([entry], 'move')} />
+                <RowAction icon={Trash2} label="Delete" danger onPress={() => remove([entry])} />
               </>}
-              {!entry.folder && <RowAction icon={Share2} label="Share file" onPress={() =>
-                closeMenuThen(() => void run(async () => {
-                  await shareAsync(await uriForSharing(entry), { mimeType: entry.mime });
-                }))} />}
-              {entry.parent && <RowAction icon={Trash2} label="Delete" danger onPress={() => remove(entry)} />}
             </View>
           </>;
         })()}
-        {menu?.type === 'move' && <>
+        {menu?.type === 'destination' && <>
           <Text style={styles.message}>{menu.destination.name}</Text>
           <View style={styles.group}>
-            <RowAction icon={FolderInput} label="Move here" onPress={() => {
-              const { entry, destination: to } = menu;
-              void run(async () => {
-                await remap(entry, await moveEntry(entry, to));
-                setMenu(undefined);
-                refresh();
-              });
+            <RowAction icon={FolderInput} label={menu.transfer === 'move' ? 'Move here' : 'Copy here'} onPress={() => {
+              const { entries, destination, transfer } = menu;
+              setMenu(undefined);
+              void run(() => transferEntries(entries, destination, transfer));
             }} />
             {menu.destination.parent && <RowAction icon={ChevronLeft} label="Parent folder"
               onPress={() => setMenu({ ...menu, destination: menu.destination.parent! })} />}
@@ -885,7 +1110,7 @@ export function FilesScreen() {
           </View>
           {moveError ? <Text style={styles.message}>{moveError}</Text> : null}
           <View style={styles.group}>
-            {moveFolders.filter(item => !isWithin(item, menu.entry)).map(item =>
+            {moveFolders.filter(item => !menu.entries.some(entry => isWithin(item, entry))).map(item =>
               <RowAction key={item.id} icon={Folder} label={item.name} onPress={() => setMenu({ ...menu, destination: item })} />)}
           </View>
         </>}

@@ -1,13 +1,10 @@
-import { Image } from 'expo-image';
-import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { useVideoPlayer, VideoView } from 'expo-video';
-import { ExternalLink, File, Pause, Play, Save } from 'lucide-react-native';
+import { Save } from 'lucide-react-native';
 import MarkdownIt from 'markdown-it';
 import type { ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { Easing, ReduceMotion, SlideInRight } from 'react-native-reanimated';
 import { isMarkdown, type Entry } from './files';
-import { colors, RowAction, styles } from './ui';
+import { colors, styles } from './ui';
 
 export type Document = {
   entry: Entry;
@@ -15,7 +12,6 @@ export type Document = {
   mode: 'read' | 'source';
   original: string;
   draft: string;
-  mediaUri?: string;
   pinned?: boolean;
   parked?: boolean;
   slide?: boolean;
@@ -105,40 +101,16 @@ function ReadingView({ content, fontSize }: { content: string; fontSize: number 
   return <>{nodes}</>;
 }
 
-function Video({ uri }: { uri: string }) {
-  const player = useVideoPlayer(uri);
-  return <VideoView player={player} style={doc.video} contentFit="contain" fullscreenOptions={{ enable: true }} />;
-}
-
-function Audio({ uri }: { uri: string }) {
-  const player = useAudioPlayer(uri);
-  const { playing, currentTime, duration } = useAudioPlayerStatus(player);
-  return (
-    <View style={styles.group}>
-      <RowAction icon={playing ? Pause : Play} label={playing ? 'Pause' : 'Play'}
-        detail={Math.floor(currentTime) + ' / ' + Math.floor(duration) + ' seconds'}
-        onPress={() => {
-          if (playing) player.pause();
-          else {
-            if (duration > 0 && currentTime >= duration) void player.seekTo(0);
-            player.play();
-          }
-        }} />
-    </View>
-  );
-}
-
-export function DocumentPane({ document, fontSize, saving, onDraft, onSave, onPreview }: {
+export function DocumentPane({ document, fontSize, saving, onDraft, onSave }: {
   document: Document;
   fontSize: number;
   saving: boolean;
   onDraft: (value: string) => void;
   onSave: () => void;
-  onPreview: () => void;
 }) {
-  const { entry, draft, original, mode, mediaUri } = document;
+  const { entry, draft, original, mode } = document;
   const dirty = draft !== original;
-  if (!mediaUri && mode === 'source') {
+  if (mode === 'source') {
     return (
       <View style={doc.editor}>
         <TextInput accessibilityLabel="File contents" multiline value={draft}
@@ -159,15 +131,7 @@ export function DocumentPane({ document, fontSize, saving, onDraft, onSave, onPr
   }
   return (
     <ScrollView contentContainerStyle={doc.read} keyboardShouldPersistTaps="handled">
-      {mediaUri ? (
-        <>
-          {entry.mime.startsWith('image/') ? <Image source={mediaUri} contentFit="contain" style={doc.video} /> :
-            entry.mime.startsWith('video/') ? <Video uri={mediaUri} /> :
-            entry.mime.startsWith('audio/') ? <Audio uri={mediaUri} /> :
-              <View style={doc.file}><File size={40} color={colors.gold} /><Text style={styles.label}>{entry.mime}</Text></View>}
-          <View style={styles.group}><RowAction icon={ExternalLink} label="Open system preview" onPress={onPreview} /></View>
-        </>
-      ) : isMarkdown(entry) ?
+      {isMarkdown(entry) ?
         <ReadingView content={draft} fontSize={fontSize} /> :
         <Text selectable style={[doc.paragraph, { fontSize, lineHeight: Math.ceil(fontSize * 1.5) }]}>{draft || 'Empty file'}</Text>}
     </ScrollView>
@@ -195,6 +159,4 @@ const doc = StyleSheet.create({
     padding: 16, borderRadius: 9, lineHeight: 22, marginBottom: 16,
   },
   rule: { height: 1, backgroundColor: colors.line, marginVertical: 16 },
-  video: { width: '100%', minHeight: 250, aspectRatio: 1, backgroundColor: colors.rail, marginBottom: 15 },
-  file: { alignItems: 'center', gap: 12, padding: 32 },
 });

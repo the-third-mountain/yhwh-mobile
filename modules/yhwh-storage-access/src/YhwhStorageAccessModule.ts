@@ -8,6 +8,8 @@ type StorageAccessModule = {
   createSharedChild?(parentUri: string, name: string, directory: boolean): string;
   pickFolder?(): Promise<FolderGrant | null>;
   restoreFolder?(bookmark: string): Promise<FolderGrant | null>;
+  openFile?(contentUri: string, mimeType: string, chooser: boolean): Promise<'opened' | 'no-handler' | 'cannot-grant'>;
+  openIn?(fileUri: string, mimeType: string): Promise<boolean>;
 };
 
 export default requireOptionalNativeModule<StorageAccessModule>('YhwhStorageAccess');

@@ -2,6 +2,7 @@ package org.rootenterprise.yhwhmobile.storage
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -30,6 +31,30 @@ class YhwhStorageAccessModule : Module() {
     Function("createSharedChild") { parentUri: String, name: String, directory: Boolean ->
       createSharedChild(parentUri, name, directory)
     }
+
+    AsyncFunction("openFile") { contentUri: String, mimeType: String, chooser: Boolean ->
+      val activity = appContext.throwingActivity
+      val uri = Uri.parse(contentUri)
+      require(uri.scheme == "content") { "Opening a document requires a content URI." }
+      val view = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndTypeAndNormalize(uri, mimeType)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+
+      if (chooser && activity.packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) {
+        return@AsyncFunction "no-handler"
+      }
+
+      try {
+        activity.startActivity(if (chooser) Intent.createChooser(view, "Open in") else view)
+        "opened"
+      } catch (_: ActivityNotFoundException) {
+        "no-handler"
+      } catch (_: SecurityException) {
+        "cannot-grant"
+      }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("requestHome") { promise: Promise ->
       val existing = sharedStorageHome()

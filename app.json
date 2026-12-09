@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "YHWH",
+    "slug": "yhwh-mobile",
+    "owner": "notarealdeveloper",
+    "version": "1.0.0",
+    "scheme": "yhwh-mobile",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "org.rootenterprise.yhwhmobile",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "org.rootenterprise.yhwhmobile",
+      "predictiveBackGestureEnabled": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#1b1b20"
+      },
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-file-system",
+        {
+          "enableFileSharing": true,
+          "supportsOpeningDocumentsInPlace": true
+        }
+      ],
+      "expo-sharing",
+      "expo-image",
+      "expo-video",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "4cccbf73-48e7-430c-a0f7-f43fed1b6720"
+      }
+    }
+  }
+}

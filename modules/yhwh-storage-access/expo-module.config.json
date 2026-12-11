@@ -1,9 +1,13 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["YhwhStorageAccessModule"]
+    "modules": ["YhwhStorageAccessModule", "YhwhDirectoryShortcutsModule"],
+    "reactDelegateHandlers": ["YhwhDirectoryShortcutDelegate"]
   },
   "android": {
-    "modules": ["org.rootenterprise.yhwhmobile.storage.YhwhStorageAccessModule"]
+    "modules": [
+      "org.rootenterprise.yhwhmobile.storage.YhwhStorageAccessModule",
+      "org.rootenterprise.yhwhmobile.storage.YhwhDirectoryShortcutsModule"
+    ]
   }
 }

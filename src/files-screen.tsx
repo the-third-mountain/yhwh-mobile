@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from 'expo';
 import { shareAsync } from 'expo-sharing';
 import {
   Archive, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bookmark, CheckSquare, ChevronLeft,
@@ -5,7 +6,7 @@ import {
   FolderPlus, Grid2X2, HardDrive, House, Image as Picture, List, PanelLeftOpen, Pencil, Pin, Plus, Shield,
   Info, RefreshCw, Scissors, Search, Settings, Share2, Terminal, Trash2, Type, Upload, X,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable,
   StyleSheet, Text, TextInput, useWindowDimensions, View,
@@ -22,7 +23,7 @@ import { PathBreadcrumbs } from './path-breadcrumbs';
 import {
   appRoot, copyEntry, deleteEntry, deviceHome, entryRoot, importFiles, isAppEntry, isSandboxLocation, isSessionFolder,
   isImage, isPdf, isRootEntry, isText, isWithin, listEntries, loadState, moveEntry, openDevicePath, openEntryIn,
-  pickFolder, previewEntry, readText, remapEntry, renameEntry, requestDeviceHome, resolveEntry, saveState, searchEntries,
+  pickFolder, previewEntry, readText, remapEntry, renameEntry, requestDeviceHome, resolveEntry, resolveFolderPath, saveState, searchEntries,
   setRootAccess, sortEntries, supportsDevicePaths, supportsRootAccess, uriForSharing, writeText,
   type Entry, type Sort,
 } from './files';
@@ -49,6 +50,10 @@ type Transfer = 'copy' | 'move';
 type Clipboard = { entries: Entry[]; transfer: Transfer };
 type GalleryState = { images: Entry[]; initialId: string };
 type FolderContents = { folder: Entry; revision: number; items?: Entry[]; error?: string };
+type DirectoryDirection = 'back' | 'forward';
+type DirectoryTrail = { folder?: Entry; anchor?: Entry; back: Entry[]; forward: Entry[] };
+type DirectoryCommand = DirectoryDirection | 'parent' | 'open' | 'home' | 'location';
+type DirectoryShortcutEvent = { command: DirectoryCommand; focusedEntryId?: string };
 type Menu =
   | { type: 'browse' | 'new' | 'settings' | 'sort' | 'startup' | 'path' }
   | { type: 'ancestors'; entries: Entry[] }
@@ -65,6 +70,10 @@ const initial: SavedState = {
   bookmarks: [], recent: [], pins: [],
 };
 const noEntries: Entry[] = [];
+const directoryShortcuts = requireOptionalNativeModule<{
+  addListener(event: 'onCommand', callback: (event: DirectoryShortcutEvent) => void): { remove(): void };
+  setEnabledCommands(commands: string[]): void;
+}>('YhwhDirectoryShortcuts');
 
 const tabs = [
   { label: 'Browse', command: '~', icon: Folder },
@@ -110,7 +119,9 @@ export function FilesScreen() {
   const [editName, setEditName] = useState<EditName>();
   const activeName = useRef<EditName | undefined>(undefined);
   const documentSequence = useRef(0);
-  const [folder, setFolder] = useState<Entry>();
+  const trailRef = useRef<DirectoryTrail>({ back: [], forward: [] });
+  const [trail, setTrail] = useState(trailRef.current);
+  const { folder } = trail;
   const [listing, setListing] = useState<FolderContents>();
   const [documents, setDocuments] = useState<Partial<Record<Section, Document>>>({});
   const [section, setSection] = useState<Section>('Browse');
@@ -175,7 +186,8 @@ export function FilesScreen() {
       setSaved(persisted);
       if (samuel) setLocal(root ?? undefined);
       else setDevice(root ?? undefined);
-      setFolder(custom ?? root ?? undefined);
+      const folder = custom ?? root ?? undefined;
+      putTrail({ folder, anchor: folder, back: [], forward: [] });
       setAtWelcome(!custom);
       setInitialized(true);
       setStarting(false);
@@ -301,10 +313,14 @@ export function FilesScreen() {
       : [...current, entry]);
   }
 
-  function goTo(target: Entry, keepDrawer = false) {
+  function putTrail(next: DirectoryTrail) {
+    trailRef.current = next;
+    setTrail(next);
+  }
+
+  function showFolder(keepDrawer = false) {
     clearSelection();
     finishInlineName();
-    setFolder(target);
     setAtWelcome(false);
     setSection('Browse');
     if (!keepDrawer) setDrawer(false);
@@ -316,6 +332,49 @@ export function FilesScreen() {
       return { ...before, Browse: undefined };
     });
     leaveSearch();
+  }
+
+  function goTo(target: Entry, keepDrawer = false) {
+    const previous = trailRef.current;
+    if (target.id !== previous.folder?.id) {
+      putTrail({
+        folder: target,
+        anchor: previous.anchor ?? target,
+        back: previous.folder ? [...previous.back, previous.folder] : [],
+        forward: [],
+      });
+    } else if (target !== previous.folder) putTrail({ ...previous, folder: target });
+    showFolder(keepDrawer);
+  }
+
+  function stepDirectory(direction: DirectoryDirection) {
+    void run(async () => {
+      const current = trailRef.current;
+      const opposite = direction === 'back' ? 'forward' : 'back';
+      const pending = current[direction].slice();
+      while (pending.length) {
+        const entry = pending.pop()!;
+        if (!inScope(entry, prefs.samuel, rootEnabled)) continue;
+        let target: Entry;
+        try {
+          target = await resolveEntry(entry);
+        } catch (error) {
+          if (!/ENOENT|ENOTDIR|no such file|no longer available/i.test(String(error))) throw error;
+          continue;
+        }
+        if (!target.folder || target.id === current.folder?.id) continue;
+        if (trailRef.current !== current) return;
+        putTrail({
+          ...current,
+          folder: target,
+          [direction]: pending,
+          [opposite]: current.folder ? [...current[opposite], current.folder] : current[opposite],
+        });
+        showFolder();
+        return;
+      }
+      if (trailRef.current === current) putTrail({ ...current, [direction]: [] });
+    });
   }
 
   function goWelcome() {
@@ -341,6 +400,29 @@ export function FilesScreen() {
       const target = await getHome();
       if (target) goTo(target);
     });
+  }
+
+  function openParent() {
+    const parent = trailRef.current.folder?.parent;
+    if (parent && !operation.current) goTo(parent);
+  }
+
+  function openRoot() {
+    if (directPaths) openPath('/');
+    else if (folder) goTo(entryRoot(folder));
+  }
+
+  function openAnchor() {
+    void run(async () => {
+      const anchor = trailRef.current.anchor;
+      if (anchor) goTo(await resolveEntry(anchor));
+    });
+  }
+
+  function setAnchor() {
+    const current = trailRef.current;
+    if (current.folder) putTrail({ ...current, anchor: current.folder });
+    setMenu(undefined);
   }
 
   function openCollection(section: 'Places' | 'Recent') {
@@ -382,11 +464,10 @@ export function FilesScreen() {
       setPreference({ samuel });
       if (samuel) setLocal(root ?? undefined);
       else setDevice(root ?? undefined);
-      if (target) goTo(target);
-      else {
-        setFolder(root ?? undefined);
-        goWelcome();
-      }
+      const folder = target ?? root ?? undefined;
+      putTrail({ folder, anchor: folder, back: [], forward: [] });
+      if (target) showFolder();
+      else goWelcome();
     }, true));
   }
 
@@ -423,10 +504,15 @@ export function FilesScreen() {
           const entries = current?.entries.filter(entry => !isRootEntry(entry));
           return current && entries?.length ? { ...current, entries } : undefined;
         });
-        if (folder && isRootEntry(folder)) {
-          setFolder(home);
-          goWelcome();
-        }
+        const current = trailRef.current;
+        const wasElevated = !!current.folder && isRootEntry(current.folder);
+        putTrail({
+          folder: wasElevated ? home : current.folder,
+          anchor: current.anchor && isRootEntry(current.anchor) ? home : current.anchor,
+          back: current.back.filter(entry => !isRootEntry(entry)),
+          forward: current.forward.filter(entry => !isRootEntry(entry)),
+        });
+        if (wasElevated) goWelcome();
       });
     }
     const dirty = rootEnabled && Object.values(documents).some(doc => doc && isRootEntry(doc.entry) && doc.draft !== doc.original);
@@ -443,11 +529,15 @@ export function FilesScreen() {
   }
 
   function openPath(value: string, fromForm = false) {
-    if (!directPaths || !value || operation.current) return;
+    if (!value || operation.current) return;
     void run(async () => {
       setPathError('');
       try {
-        const entry = await openDevicePath(value, rootEnabled);
+        const fromHome = value === '~' || value.startsWith('~/');
+        const base = fromHome ? await getHome() : trailRef.current.folder ?? home;
+        const entry = directPaths && value.startsWith('/') ? await openDevicePath(value, rootEnabled)
+          : base ? await resolveFolderPath(base, fromHome ? value.slice(2) : value) : undefined;
+        if (!entry) throw new Error('Open a location first.');
         await openResolvedEntry(entry);
         setMenu(undefined);
         Keyboard.dismiss();
@@ -581,6 +671,7 @@ export function FilesScreen() {
 
   async function remapEntries(changes: EntryChange[]) {
     if (changes.length === 0) return;
+    const currentTrail = trailRef.current;
     const link = async (item?: Entry) => {
       if (!item) return undefined;
       const change = changes.find(({ before }) => isWithin(item, before));
@@ -589,8 +680,9 @@ export function FilesScreen() {
     };
     const links = async (items: Entry[]) => (await Promise.all(items.map(link)))
       .filter((item): item is Entry => item !== undefined);
-    const [bookmarks, recent, pins, current, copied, startup, samuelStartup, ...updatedDocs] = await Promise.all([
-      links(saved.bookmarks), links(saved.recent), links(saved.pins), link(folder), links(clipboard?.entries ?? []),
+    const [bookmarks, recent, pins, current, anchor, back, forward, copied, startup, samuelStartup, ...updatedDocs] = await Promise.all([
+      links(saved.bookmarks), links(saved.recent), links(saved.pins), link(currentTrail.folder), link(currentTrail.anchor),
+      links(currentTrail.back), links(currentTrail.forward), links(clipboard?.entries ?? []),
       link(saved.startup), link(saved.samuelStartup),
       ...tabs.map(async ({ label }) => {
         const doc = documents[label];
@@ -598,8 +690,9 @@ export function FilesScreen() {
       }),
     ]);
     setSaved(state => ({ ...state, bookmarks, recent, pins, startup, samuelStartup }));
-    if (folder && changes.some(({ before }) => isWithin(folder, before))) {
-      setFolder(latest => latest?.id === folder.id ? current ?? folder.parent ?? home : latest);
+    if (trailRef.current === currentTrail) {
+      const folder = current ?? currentTrail.folder?.parent ?? home;
+      putTrail({ folder, anchor: anchor ?? folder, back, forward });
     }
     if (clipboard) setClipboard(copied.length ? { ...clipboard, entries: copied } : undefined);
     setDocuments(latest => {
@@ -886,6 +979,33 @@ export function FilesScreen() {
     onDraft: (value: string) => { if (activeName.current === editName) editName.draft = value; },
   };
   const nameless = !!document && /^Nameless(?: \d+)?\.md$/i.test(document.entry.name);
+  const canOpenFolder = selection.length ? selection.length === 1 && selection[0].folder : contents.some(entry => entry.folder);
+  const shortcuts: Partial<Record<DirectoryCommand, (event: DirectoryShortcutEvent) => void>> =
+    browsing && !searching && !editName && !menu && !moreOpen && !gallery && !drawer && !busy ? {
+      back: trail.back.length ? () => stepDirectory('back') : undefined,
+      forward: trail.forward.length ? () => stepDirectory('forward') : undefined,
+      parent: folder?.parent ? openParent : undefined,
+      open: canOpenFolder ? ({ focusedEntryId }) => {
+        const entry = selection[0] ?? contents.find(entry => entry.id === focusedEntryId);
+        if (entry?.folder) openEntry(entry, true);
+      } : undefined,
+      home: openHome,
+      location: promptPath,
+    } : {};
+  const enabledShortcuts = Object.entries(shortcuts).filter(([, command]) => command).map(([id]) => id).join(' ');
+  const runDirectoryShortcut = useEffectEvent((event: DirectoryShortcutEvent) => shortcuts[event.command]?.(event));
+
+  useEffect(() => {
+    const subscription = directoryShortcuts?.addListener('onCommand', event => runDirectoryShortcut(event));
+    return () => {
+      subscription?.remove();
+      directoryShortcuts?.setEnabledCommands([]);
+    };
+  }, []);
+
+  useEffect(() => {
+    directoryShortcuts?.setEnabledCommands(enabledShortcuts ? enabledShortcuts.split(' ') : []);
+  }, [enabledShortcuts]);
 
   if (!initialized) {
     return <View style={[screen.boot, { paddingTop: insets.top }]}>
@@ -929,6 +1049,14 @@ export function FilesScreen() {
     label={rootEnabled ? 'Turn off root access' : 'Enable root access'}
     detail={rootEnabled ? 'On for this session' : 'Requires superuser approval on a rooted device'}
     onPress={toggleRootAccess} />;
+  const directoryActions = [
+    { glyph: '一', name: 'Back', onPress: () => stepDirectory('back'), disabled: !trail.back.length },
+    { glyph: '十', name: 'Forward', onPress: () => stepDirectory('forward'), disabled: !trail.forward.length },
+    { glyph: '..', name: 'Parent directory', onPress: openParent, disabled: !folder?.parent },
+    { glyph: '～', name: 'Home directory', onPress: openHome },
+    { glyph: '＠', name: 'Go to working bookmark', hint: trail.anchor?.name, onPress: openAnchor, disabled: !trail.anchor },
+    { glyph: '/', name: 'Root directory', onPress: openRoot },
+  ];
   return (
     <KeyboardAvoidingView style={[screen.safe, { paddingTop: insets.top, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -975,6 +1103,14 @@ export function FilesScreen() {
                 <IconButton icon={EllipsisVertical} label={document ? 'File menu' : 'Browse menu'}
                   onPress={() => setMenu(document ? { type: 'document', entry: document.entry } : { type: 'browse' })} />
               </>}
+          </View>}
+          {browsing && folder && !selection.length && <View style={screen.directoryActions}>
+            {directoryActions.map(({ glyph, name, hint, onPress, disabled }) => <Pressable key={glyph}
+              accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ disabled: busy || !!disabled }}
+              accessibilityHint={hint} disabled={busy || disabled} onPress={onPress}
+              style={({ pressed }) => [screen.directoryButton, pressed && styles.highlight, (busy || disabled) && styles.disabled]}>
+              <Text style={screen.directoryGlyph}>{glyph}</Text>
+            </Pressable>)}
           </View>}
           {onWelcome ? <Welcome artwork={prefs.inscriptions} samuel={prefs.samuel}
             onPlaces={() => openCollection('Places')} onHome={openHome} /> : showList ? (
@@ -1099,6 +1235,7 @@ export function FilesScreen() {
           }} />}
           {deviceActions}
           {folder && !onWelcome && <>
+            <RowAction icon={Bookmark} label="Set @" detail={folder.name} onPress={setAnchor} />
             <RowAction icon={Bookmark} label={saved.bookmarks.some(item => item.id === folder.id) ? 'Remove folder bookmark' : 'Bookmark this folder'}
               onPress={() => toggleBookmark(folder)} />
             {!isRootEntry(folder) && <RowAction icon={House}
@@ -1112,9 +1249,9 @@ export function FilesScreen() {
         </View>}
         {menu?.type === 'path' && <>
           <View style={screen.form}>
-            <Text style={styles.label}>Absolute path</Text>
-            <TextInput accessibilityLabel="Absolute path" value={path} onChangeText={setPath}
-              autoCapitalize="none" autoCorrect={false} spellCheck={false} placeholder="/sdcard/Download" returnKeyType="go"
+            <Text style={styles.label}>Folder path</Text>
+            <TextInput autoFocus accessibilityLabel="Folder path" value={path} onChangeText={setPath}
+              autoCapitalize="none" autoCorrect={false} spellCheck={false} placeholder={directPaths ? '/sdcard/Download' : 'Folder name'} returnKeyType="go"
               placeholderTextColor={colors.muted} style={screen.nameInput} onSubmitEditing={() => openPath(path, true)} />
             {!!pathError && <Text accessibilityLiveRegion="polite" selectable style={screen.pathError}>{pathError}</Text>}
             <Pressable disabled={!path || busy} accessibilityRole="button" onPress={() => openPath(path, true)}
@@ -1247,6 +1384,9 @@ const screen = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.rail },
   frame: { flex: 1, overflow: 'hidden' },
   main: { flex: 1, backgroundColor: colors.background },
+  directoryActions: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, backgroundColor: colors.rail },
+  directoryButton: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  directoryGlyph: { color: colors.text, fontSize: 19, fontWeight: '600' },
   boot: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background, gap: 12 },
   header: {
     flexDirection: 'row', alignItems: 'center', minHeight: 73, paddingHorizontal: 12,

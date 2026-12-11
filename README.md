@@ -2,6 +2,8 @@
 
 YHWH is a local file manager and text editor for Android and iOS. On the welcome screen, **~** opens the device home and **cd** shows bookmarks. In a folder, the bottom bar offers **~**, **cd**, **history**, **creat**, and **mkdir**. The house icon goes to the device home from any screen. Choose a startup folder in Settings or from a folder's menu to open it directly on launch.
 
+In Browse, the **一 十 .. ～ ＠ /** row steps through this session's directory history, opens the parent or home, jumps to the working bookmark, or opens the filesystem or granted folder root. The working bookmark starts at the first folder and can be changed with **Set @** in the folder menu. With a hardware keyboard, use Alt+Left or Backspace to go back, Alt+Right to go forward, Alt+Up to open the parent, Alt+Down to open the focused or selected folder, Alt+Home to open home, and Ctrl+L to enter a path. On Apple keyboards, Alt is Option.
+
 The top-left button opens a file tree for the current location. **creat** opens a new Markdown file with its title selected. **mkdir** selects the new folder name in the list or drawer where you created it. Both use **Nameless**, then **Nameless 1**, and so on as needed. Tap the body to start writing, or tap a Nameless title later to rename it. Use the file menu to switch between reading and source mode, pin a file, or manage it.
 
 The top bar shows the current folder path. Tap a folder name to jump there, or tap **…** to see earlier folders when the path runs out of room. File names wrap and images and videos show thumbnails by default. You can change both in Settings.

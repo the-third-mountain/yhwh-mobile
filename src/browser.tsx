@@ -89,6 +89,7 @@ export function FileList({ entries, list, folderId, loading, empty, error, grid,
           <View style={[file.row, grid && file.tile, checked && file.checked]}>
             {editing ? <View style={targetStyle}>{itemContent}</View> : (
               <Pressable accessibilityRole="button" accessibilityLabel={item.name}
+                testID={item.folder ? 'directory-entry:' + item.id : undefined}
                 accessibilityState={{ selected: checked }} onPress={() => selection.size ? onSelect(item) : onPress(item)}
                 onLongPress={() => onSelect(item)} style={({ pressed }) => [...targetStyle, pressed && styles.highlight]}>
                 {itemContent}

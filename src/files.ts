@@ -326,6 +326,21 @@ async function follow(folder: Entry, parts: string[]): Promise<Entry> {
   return current;
 }
 
+export async function resolveFolderPath(base: Entry, path: string): Promise<Entry> {
+  let folder = path.startsWith('/') ? entryRoot(base) : base;
+  for (const name of path.split('/')) {
+    if (!name || name === '.') continue;
+    if (name === '..') {
+      folder = folder.parent ?? folder;
+    } else {
+      const child = (await listEntries(folder)).find(item => item.name === name && item.folder);
+      if (!child) throw new Error(`${name} is not an available folder.`);
+      folder = child;
+    }
+  }
+  return folder;
+}
+
 export async function resolveEntry(entry: Entry): Promise<Entry> {
   if (isDevicePath(entry) && storageAccess?.statPath) {
     return listedEntry(await storageAccess.statPath(entry.uri), entry.parent);

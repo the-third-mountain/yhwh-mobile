@@ -1,14 +1,14 @@
 import { shareAsync } from 'expo-sharing';
 import {
-  Archive, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bookmark, CheckSquare, ChevronLeft, ChevronRight,
+  Archive, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bookmark, CheckSquare, ChevronLeft,
   Clock, Code2, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, FilePenLine, Folder, FolderInput, FolderOpen,
   FolderPlus, Grid2X2, HardDrive, House, Image as Picture, List, PanelLeftOpen, Pencil, Pin, Plus, Shield,
-  Info, RefreshCw, Scissors, Search, Settings, Share2, Trash2, Type, Upload, X,
+  Info, RefreshCw, Scissors, Search, Settings, Share2, Terminal, Trash2, Type, Upload, X,
 } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable,
-  ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
+  StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import Animated, { ReduceMotion, useAnimatedStyle, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,10 +18,12 @@ import { CreatedDocumentEntrance, DocumentPane, type Document } from './document
 import { FileDrawer } from './file-drawer';
 import { FileProperties } from './file-properties';
 import { Gallery } from './gallery';
+import { PathBreadcrumbs } from './path-breadcrumbs';
 import {
   appRoot, copyEntry, deleteEntry, deviceHome, entryRoot, importFiles, isAppEntry, isSandboxLocation, isSessionFolder,
-  isImage, isPdf, isText, isWithin, listEntries, loadState, moveEntry, openEntryIn, pickFolder, previewEntry, readText, remapEntry,
-  renameEntry, requestDeviceHome, resolveEntry, saveState, searchEntries, sortEntries, uriForSharing, writeText,
+  isImage, isPdf, isRootEntry, isText, isWithin, listEntries, loadState, moveEntry, openDevicePath, openEntryIn,
+  pickFolder, previewEntry, readText, remapEntry, renameEntry, requestDeviceHome, resolveEntry, saveState, searchEntries,
+  setRootAccess, sortEntries, supportsDevicePaths, supportsRootAccess, uriForSharing, writeText,
   type Entry, type Sort,
 } from './files';
 import { quickCreate } from './quick-create';
@@ -33,6 +35,7 @@ import { Welcome } from './welcome';
 type Section = 'Browse' | 'Places' | 'Recent';
 type Preferences = {
   sort: Sort; ascending: boolean; grid: boolean; hidden: boolean;
+  thumbnails: boolean; wrapNames: boolean;
   reading: boolean; inscriptions: boolean; fontSize: number; samuel: boolean;
 };
 type SavedState = {
@@ -45,17 +48,23 @@ type EntryChange = { before: Entry; after?: Entry };
 type Transfer = 'copy' | 'move';
 type Clipboard = { entries: Entry[]; transfer: Transfer };
 type GalleryState = { images: Entry[]; initialId: string };
+type FolderContents = { folder: Entry; revision: number; items?: Entry[]; error?: string };
 type Menu =
-  | { type: 'browse' | 'new' | 'settings' | 'sort' | 'startup' }
+  | { type: 'browse' | 'new' | 'settings' | 'sort' | 'startup' | 'path' }
+  | { type: 'ancestors'; entries: Entry[] }
   | { type: 'entry' | 'document' | 'photo'; entry: Entry }
   | { type: 'name' | 'properties'; entry: Entry }
   | { type: 'archive'; entries: Entry[]; destination: Entry }
   | { type: 'destination'; entries: Entry[]; transfer: Transfer; destination: Entry };
 
 const initial: SavedState = {
-  preferences: { sort: 'name', ascending: true, grid: false, hidden: false, reading: true, inscriptions: true, fontSize: 16, samuel: false },
+  preferences: {
+    sort: 'name', ascending: true, grid: false, hidden: false, thumbnails: true, wrapNames: true,
+    reading: true, inscriptions: true, fontSize: 16, samuel: false,
+  },
   bookmarks: [], recent: [], pins: [],
 };
+const noEntries: Entry[] = [];
 
 const tabs = [
   { label: 'Browse', command: '~', icon: Folder },
@@ -80,7 +89,8 @@ function visible(entry: Entry, includeHidden: boolean) {
   return true;
 }
 
-function inScope(entry: Entry, samuel: boolean) {
+function inScope(entry: Entry, samuel: boolean, rootEnabled = false) {
+  if (isRootEntry(entry)) return !samuel && rootEnabled;
   return samuel ? isAppEntry(entry) : !isSandboxLocation(entry);
 }
 
@@ -101,12 +111,15 @@ export function FilesScreen() {
   const activeName = useRef<EditName | undefined>(undefined);
   const documentSequence = useRef(0);
   const [folder, setFolder] = useState<Entry>();
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [listing, setListing] = useState<FolderContents>();
   const [documents, setDocuments] = useState<Partial<Record<Section, Document>>>({});
   const [section, setSection] = useState<Section>('Browse');
   const [saved, setSaved] = useState(initial);
   const [menu, setMenu] = useState<Menu>();
   const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+  const [pathError, setPathError] = useState('');
+  const [rootEnabled, setRootEnabled] = useState(false);
   const [moveFolders, setMoveFolders] = useState<Entry[]>([]);
   const [moveError, setMoveError] = useState('');
   const [propertyCount, setPropertyCount] = useState<number>();
@@ -116,9 +129,9 @@ export function FilesScreen() {
   const [gallery, setGallery] = useState<GalleryState>();
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Entry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
+  const [results, setResults] = useState<FolderContents & { term: string }>();
+  const [starting, setStarting] = useState(true);
+  const [startupError, setStartupError] = useState('');
   const [revision, setRevision] = useState(0);
   const [drawer, setDrawer] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -133,13 +146,22 @@ export function FilesScreen() {
   const document = tabDocument?.parked || (atWelcome && section === 'Browse') ? undefined : tabDocument;
   const prefs = saved.preferences;
   const home = prefs.samuel ? local : device;
-  const startup = prefs.samuel ? saved.samuelStartup : saved.startup;
+  const savedStartup = prefs.samuel ? saved.samuelStartup : saved.startup;
+  const startup = savedStartup && inScope(savedStartup, prefs.samuel) ? savedStartup : undefined;
+  const directPaths = !prefs.samuel && supportsDevicePaths();
+  const rootAccess = directPaths && supportsRootAccess();
+  const term = query.trim();
+  const browsing = initialized && !atWelcome && section === 'Browse' && (!document || searching);
+  const currentListing = listing?.folder === folder && listing?.revision === revision ? listing : undefined;
+  const currentResults = results?.folder === folder && results?.revision === revision && results.term === term ? results : undefined;
+  const contentsResult = term ? currentResults : currentListing;
+  const loading = browsing && !!folder && !contentsResult;
 
   useEffect(() => {
     let alive = true;
-    setLoadError('');
+    setStartupError('');
     setInitialized(false);
-    setLoading(true);
+    setStarting(true);
     async function start() {
       const state = await loadState(initial);
       const persisted = { ...initial, ...state, preferences: { ...initial.preferences, ...state.preferences } };
@@ -156,12 +178,12 @@ export function FilesScreen() {
       setFolder(custom ?? root ?? undefined);
       setAtWelcome(!custom);
       setInitialized(true);
-      setLoading(false);
+      setStarting(false);
     }
     start().catch(error => {
       if (alive) {
-        setLoadError(String(error instanceof Error ? error.message : error));
-        setLoading(false);
+        setStartupError(error instanceof Error ? error.message : String(error));
+        setStarting(false);
       }
     });
     return () => { alive = false; };
@@ -181,24 +203,33 @@ export function FilesScreen() {
   }, [initialized, saved]);
 
   useEffect(() => {
-    if (!folder) return;
+    if (!browsing || !folder || term || currentListing) return;
     let active = true;
+    listEntries(folder).then(items => {
+      if (active) setListing({ folder, revision, items });
+    }, error => {
+      if (active) setListing({ folder, revision, error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { active = false; };
+  }, [browsing, folder, revision, term, currentListing]);
+
+  useEffect(() => {
+    if (!browsing || !folder || !term) {
+      setResults(undefined);
+      return;
+    }
     const controller = new AbortController();
-    const term = query.trim();
-    setLoading(true);
-    setLoadError('');
-    if (term) setResults([]);
-    else setEntries([]);
-    const pending = term ? searchEntries(folder, term, controller.signal) : listEntries(folder);
-    pending.then(items => {
-      if (!active) return;
-      if (term) setResults(items);
-      else setEntries(items);
-    }).catch(error => {
-      if (active) setLoadError(error instanceof Error ? error.message : String(error));
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; controller.abort(); };
-  }, [folder, query, revision]);
+    const debounce = setTimeout(() => {
+      searchEntries(folder, term, controller.signal).then(items => {
+        if (!controller.signal.aborted) setResults({ folder, revision, term, items });
+      }, error => {
+        if (!controller.signal.aborted) {
+          setResults({ folder, revision, term, error: error instanceof Error ? error.message : String(error) });
+        }
+      });
+    }, 160);
+    return () => { clearTimeout(debounce); controller.abort(); };
+  }, [browsing, folder, term, revision]);
 
   const destination = menu?.type === 'destination' ? menu.destination : undefined;
   useEffect(() => {
@@ -325,6 +356,7 @@ export function FilesScreen() {
   }
 
   function setStartup(entry?: Entry) {
+    if (entry && isRootEntry(entry)) return;
     setSaved(state => prefs.samuel ? { ...state, samuelStartup: entry } : { ...state, startup: entry });
     setMenu(undefined);
   }
@@ -341,6 +373,10 @@ export function FilesScreen() {
         : undefined;
       const unsaved = Object.values(documents).filter(doc => doc && doc.draft !== doc.original);
       for (const doc of unsaved) await writeText(doc.entry.id === rename?.entry.id && renamed ? renamed : doc.entry, doc.draft);
+      if (samuel && supportsRootAccess()) {
+        await setRootAccess(false);
+        setRootEnabled(false);
+      }
       setDocuments({});
       setClipboard(undefined);
       setPreference({ samuel });
@@ -370,6 +406,58 @@ export function FilesScreen() {
     return task;
   }
 
+  function toggleRootAccess() {
+    if (!rootAccess || operation.current) return;
+    function changeAccess() {
+      void run(async () => {
+        if (rootEnabled && activeName.current && isRootEntry(activeName.current.entry)) {
+          await commitName(takeName());
+        }
+        await setRootAccess(!rootEnabled);
+        setRootEnabled(!rootEnabled);
+        setPathError('');
+        if (!rootEnabled) return;
+        setDocuments(current => Object.fromEntries(Object.entries(current).filter(([, doc]) => !doc || !isRootEntry(doc.entry))));
+        setGallery(current => current?.images.some(isRootEntry) ? undefined : current);
+        setClipboard(current => {
+          const entries = current?.entries.filter(entry => !isRootEntry(entry));
+          return current && entries?.length ? { ...current, entries } : undefined;
+        });
+        if (folder && isRootEntry(folder)) {
+          setFolder(home);
+          goWelcome();
+        }
+      });
+    }
+    const dirty = rootEnabled && Object.values(documents).some(doc => doc && isRootEntry(doc.entry) && doc.draft !== doc.original);
+    if (dirty) Alert.alert('Turn off root access?', 'This will discard unsaved edits to root files.', [
+      { text: 'Cancel', style: 'cancel' }, { text: 'Turn off', onPress: changeAccess },
+    ]);
+    else changeAccess();
+  }
+
+  function promptPath() {
+    setPath('');
+    setPathError('');
+    setMenu({ type: 'path' });
+  }
+
+  function openPath(value: string, fromForm = false) {
+    if (!directPaths || !value || operation.current) return;
+    void run(async () => {
+      setPathError('');
+      try {
+        const entry = await openDevicePath(value, rootEnabled);
+        await openResolvedEntry(entry);
+        setMenu(undefined);
+        Keyboard.dismiss();
+      } catch (error) {
+        if (!fromForm) throw error;
+        setPathError(error instanceof Error ? error.message : String(error));
+      }
+    });
+  }
+
   function confirmDiscard(found: Document, then: () => void) {
     if (found.draft === found.original) { then(); return; }
     Alert.alert('Discard unsaved changes?', found.entry.name, [
@@ -391,8 +479,8 @@ export function FilesScreen() {
     setDrawer(false);
   }
 
-  async function showGallery(entry: Entry) {
-    const siblings = entry.parent ? await listEntries(entry.parent).catch(() => [entry]) : [entry];
+  async function showGallery(entry: Entry, listedSiblings?: Entry[]) {
+    const siblings = listedSiblings ?? (entry.parent ? await listEntries(entry.parent).catch(() => [entry]) : [entry]);
     const images = sortEntries(siblings.filter(item => isImage(item) &&
       (item.id === entry.id || visible(item, prefs.hidden))), prefs.sort, prefs.ascending);
     if (!images.some(image => image.id === entry.id)) images.unshift(entry);
@@ -407,30 +495,32 @@ export function FilesScreen() {
     rememberOpened(entry);
   }
 
-  function openEntry(input: Entry) {
-    if (!inScope(input, prefs.samuel)) return;
-    void run(async () => {
-      const entry = await resolveEntry(input);
-      if (entry.folder) {
-        goTo(entry);
-      } else if (isPdf(entry)) {
-        await openSystem(entry);
-      } else if (isImage(entry)) {
-        await showGallery(entry);
-      } else if (!isText(entry)) {
-        await openSystem(entry);
-      } else if (tabDocument?.entry.id === entry.id) {
-        if (section === 'Browse') setAtWelcome(false);
-        updateDocument({ parked: false });
-        setDrawer(false);
-        leaveSearch();
-      } else {
-        const mode = prefs.reading ? 'read' : 'source';
-        if (tabDocument && tabDocument.draft !== tabDocument.original) {
-          confirmDiscard(tabDocument, () => void run(() => loadDocument(entry, mode), true));
-        } else await loadDocument(entry, mode);
-      }
-    });
+  async function openResolvedEntry(entry: Entry, siblings?: Entry[]) {
+    if (entry.folder) {
+      goTo(entry);
+    } else if (isPdf(entry)) {
+      await openSystem(entry);
+    } else if (isImage(entry)) {
+      const nearby = siblings ?? (entry.parent?.uri === folder?.uri ? currentListing?.items : undefined);
+      await showGallery(entry, nearby);
+    } else if (!isText(entry)) {
+      await openSystem(entry);
+    } else if (tabDocument?.entry.id === entry.id) {
+      if (section === 'Browse') setAtWelcome(false);
+      updateDocument({ parked: false });
+      setDrawer(false);
+      leaveSearch();
+    } else {
+      const mode = prefs.reading ? 'read' : 'source';
+      if (tabDocument && tabDocument.draft !== tabDocument.original) {
+        confirmDiscard(tabDocument, () => void run(() => loadDocument(entry, mode), true));
+      } else await loadDocument(entry, mode);
+    }
+  }
+
+  function openEntry(input: Entry, listed = false, siblings?: Entry[]) {
+    if (!inScope(input, prefs.samuel, rootEnabled)) return;
+    void run(async () => openResolvedEntry(listed ? input : await resolveEntry(input), siblings));
   }
 
   function closeDocument() {
@@ -604,7 +694,7 @@ export function FilesScreen() {
     closeMenuThen(() => void run(async () => {
       const renamed = await commitName(rename);
       const target = selected ?? folder ?? await getHome();
-      if (!target || !inScope(target, prefs.samuel)) return;
+      if (!target || !inScope(target, prefs.samuel, rootEnabled)) return;
       const previous = documents.Browse;
       if (kind === 'file' && previous && previous.draft !== previous.original) {
         await writeText(previous.entry.id === rename?.entry.id && renamed ? renamed : previous.entry, previous.draft);
@@ -767,20 +857,24 @@ export function FilesScreen() {
   }
 
   const root = folder ? entryRoot(folder) : home;
-  const breadcrumb: Entry[] = [];
-  for (let parent = folder; parent; parent = parent.parent ?? undefined) breadcrumb.unshift(parent);
-  const places = saved.bookmarks.filter(entry => inScope(entry, prefs.samuel));
-  const filtered = (query.trim() ? results : entries).filter(entry => visible(entry, prefs.hidden));
-  const pinIds = new Set(saved.pins.map(entry => entry.id));
-  const contents = section === 'Places' ? places : section === 'Recent'
-    ? saved.recent.filter(entry => inScope(entry, prefs.samuel))
-    : sortEntries(filtered, prefs.sort, prefs.ascending)
-      .sort((first, second) => Number(pinIds.has(second.id)) - Number(pinIds.has(first.id)));
-  const selectionIds = new Set(selection.map(entry => entry.id));
+  const places = useMemo(() => saved.bookmarks.filter(entry => inScope(entry, prefs.samuel, rootEnabled)),
+    [saved.bookmarks, prefs.samuel, rootEnabled]);
+  const recent = useMemo(() => saved.recent.filter(entry => inScope(entry, prefs.samuel, rootEnabled)),
+    [saved.recent, prefs.samuel, rootEnabled]);
+  const pinIds = useMemo(() => saved.pins.length ? new Set(saved.pins.map(entry => entry.id)) : undefined, [saved.pins]);
+  const contents = useMemo(() => {
+    if (section === 'Places') return places;
+    if (section === 'Recent') return recent;
+    if (!browsing || !contentsResult?.items) return noEntries;
+    const items = contentsResult.items.filter(entry => visible(entry, prefs.hidden));
+    return sortEntries(items, prefs.sort, prefs.ascending, pinIds);
+  }, [section, places, recent, browsing, contentsResult, prefs.hidden, prefs.sort, prefs.ascending, pinIds]);
+  const selectionIds = useMemo(() => new Set(selection.map(entry => entry.id)), [selection]);
   const clipboardLabel = clipboard ? (clipboard.transfer === 'move' ? 'Move ' : 'Paste ') +
     (clipboard.entries.length === 1 ? clipboard.entries[0].name : clipboard.entries.length + ' items') + ' here' : '';
   const onWelcome = atWelcome && section === 'Browse' && !searching;
   const showList = !document || searching;
+  const currentEntry = document?.entry ?? (section === 'Browse' && !onWelcome ? folder : undefined);
   const title = document ? noteTitle(document.entry)
     : section === 'Browse' ? (onWelcome ? 'YHWH' : folder?.name ?? 'YHWH')
       : section === 'Places' ? (atWelcome ? 'Places' : 'cd') : (atWelcome ? 'Recent' : 'History');
@@ -795,8 +889,8 @@ export function FilesScreen() {
 
   if (!initialized) {
     return <View style={[screen.boot, { paddingTop: insets.top }]}>
-      {loading ? <ActivityIndicator color={colors.lavender} /> : <>
-        <Text style={styles.message}>{loadError || 'Could not open storage.'}</Text>
+      {starting ? <ActivityIndicator color={colors.lavender} /> : <>
+        <Text style={styles.message}>{startupError || 'Could not open storage.'}</Text>
         <Pressable style={styles.button} accessibilityRole="button" onPress={() => setBoot(value => value + 1)}>
           <Text style={styles.buttonText}>Retry</Text>
         </Pressable>
@@ -822,6 +916,19 @@ export function FilesScreen() {
     <DocumentPane document={document} fontSize={prefs.fontSize} saving={busy}
       onDraft={draft => updateDocument({ draft })} onSave={saveDocument} />
   );
+  const deviceActions = !prefs.samuel && <>
+    {directPaths && <>
+      <RowAction icon={HardDrive} label="Filesystem /" detail={rootEnabled ? 'Root access on' : undefined}
+        onPress={() => openPath('/')} />
+      <RowAction icon={Terminal} label="Open path" onPress={promptPath} />
+    </>}
+    <RowAction icon={FolderOpen} label={Platform.OS === 'android' ? 'Choose from Android Files' : 'Add a device folder'}
+      onPress={attachFolder} />
+  </>;
+  const rootAction = rootAccess && <RowAction icon={Shield}
+    label={rootEnabled ? 'Turn off root access' : 'Enable root access'}
+    detail={rootEnabled ? 'On for this session' : 'Requires superuser approval on a rooted device'}
+    onPress={toggleRootAccess} />;
   return (
     <KeyboardAvoidingView style={[screen.safe, { paddingTop: insets.top, paddingBottom: insets.bottom }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -849,9 +956,14 @@ export function FilesScreen() {
             ) : nameless && document ? (
               <Pressable accessibilityRole="button" accessibilityLabel={'Rename ' + title}
                 onPress={() => beginName(document.entry, 'title')} style={screen.titleButton}>
-                <Text numberOfLines={1} style={[screen.title, { flex: 0, color: namelessRed }]}>{title}</Text>
+                <Text numberOfLines={prefs.wrapNames ? undefined : 1} style={[screen.title, { flex: 0, color: namelessRed }]}>{title}</Text>
               </Pressable>
-            ) : <Text accessibilityRole="header" numberOfLines={1} style={screen.title}>{title}</Text>}
+            ) : !document && section === 'Browse' && !onWelcome && folder ? (
+              <PathBreadcrumbs folder={folder} onOpen={goTo}
+                onShowAncestors={entries => setMenu({ type: 'ancestors', entries })} />
+            ) : <Text accessibilityRole="header" numberOfLines={document && prefs.wrapNames ? undefined : 1}
+              style={screen.title}>{title}</Text>}
+            {!searching && currentEntry && isRootEntry(currentEntry) && <Text style={styles.label}>Root</Text>}
             {searching ? <IconButton icon={X} label="Close search" onPress={leaveSearch} /> :
               <>
                 <IconButton icon={House} label="Home directory" onPress={openHome} />
@@ -868,46 +980,31 @@ export function FilesScreen() {
             onPlaces={() => openCollection('Places')} onHome={openHome} /> : showList ? (
             <>
               {section === 'Browse' && folder && (
-                <>
-                  {!searching && <View style={screen.path}>
-                    {folder.parent && <IconButton icon={ChevronLeft} label="Parent folder" onPress={() => goTo(folder.parent!)} />}
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={screen.crumbs} keyboardShouldPersistTaps="handled">
-                      {breadcrumb.map((entry, index) => (
-                        <View key={entry.id} style={screen.crumbGroup}>
-                          {index > 0 && <ChevronRight color={colors.muted} size={13} />}
-                          <Pressable accessibilityRole="button" style={[screen.crumb, entry.id === folder.id && screen.currentCrumb]}
-                            onPress={() => goTo(entry)}>
-                            <Text numberOfLines={1} style={screen.crumbText}>{entry.name}</Text>
-                          </Pressable>
-                        </View>
-                      ))}
-                    </ScrollView>
-                  </View>}
-                  <View style={screen.listHeader}>
-                    <Text style={[styles.label, { flex: 1 }]}>{loading ? 'Working…' :
-                      contents.length + (contents.length === 1 ? ' item' : ' items')}</Text>
-                    <Pressable accessibilityRole="button" accessibilityLabel="Sort files" onPress={() => setMenu({ type: 'sort' })}
-                      style={screen.sort}>
-                      <Text style={screen.sortText}>{sortLabel}</Text>
-                      {prefs.ascending ? <ArrowUp color={colors.lavender} size={13} /> : <ArrowDown color={colors.lavender} size={13} />}
-                    </Pressable>
-                    <IconButton icon={prefs.grid ? List : Grid2X2} label={prefs.grid ? 'List view' : 'Grid view'}
-                      onPress={() => setPreference({ grid: !prefs.grid })} />
-                  </View>
-                </>
+                <View style={screen.listHeader}>
+                  <Text style={[styles.label, { flex: 1 }]}>{loading ? 'Working…' :
+                    contents.length + (contents.length === 1 ? ' item' : ' items')}</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Sort files" onPress={() => setMenu({ type: 'sort' })}
+                    style={screen.sort}>
+                    <Text style={screen.sortText}>{sortLabel}</Text>
+                    {prefs.ascending ? <ArrowUp color={colors.lavender} size={13} /> : <ArrowDown color={colors.lavender} size={13} />}
+                  </Pressable>
+                  <IconButton icon={prefs.grid ? List : Grid2X2} label={prefs.grid ? 'List view' : 'Grid view'}
+                    onPress={() => setPreference({ grid: !prefs.grid })} />
+                </View>
               )}
               <View style={screen.list}>
-                <FileList entries={contents} list={section} loading={section === 'Browse' && loading} grid={section === 'Browse' && prefs.grid}
+                <FileList entries={contents} list={section} folderId={section === 'Browse' ? folder?.id : undefined}
+                  loading={loading} grid={section === 'Browse' && prefs.grid}
                   empty={section === 'Places' ? 'Bookmarked folders appear here.' :
-                    section === 'Recent' ? 'Files you open appear here.' : query.trim() ? 'No matching files.' : 'This folder is empty.'}
-                  search={!!query.trim()} error={section === 'Browse' ? loadError : undefined}
+                    section === 'Recent' ? 'Files you open appear here.' : term ? 'No matching files.' : 'This folder is empty.'}
+                  search={!!term} error={section === 'Browse' ? contentsResult?.error : undefined}
+                  thumbnails={prefs.thumbnails} wrapNames={prefs.wrapNames}
                   rename={editName?.surface === 'list' && editName.entry.parent?.id === folder?.id &&
                     section === 'Browse' && !searching ? inlineRename : undefined}
                   selection={selectionIds} onSelect={selectEntry}
-                  onPress={openEntry} onMore={rowMenu} onRefresh={refresh} />
+                  onPress={entry => openEntry(entry, section === 'Browse')} onMore={rowMenu} onRefresh={refresh} />
                 {section === 'Places' && !prefs.samuel && <View style={screen.placesActions}>
-                  <RowAction icon={FolderOpen} label="Add a device folder" onPress={attachFolder} />
+                  {deviceActions}
                 </View>}
               </View>
             </>
@@ -956,10 +1053,11 @@ export function FilesScreen() {
         {root && <Animated.View pointerEvents={drawer ? 'auto' : 'none'}
           accessibilityElementsHidden={!drawer} importantForAccessibility={drawer ? 'auto' : 'no-hide-descendants'}
           style={[screen.drawer, { width: drawerWidth }, drawerStyle]}>
-          <FileDrawer key={root.id} root={root} selected={document?.entry} revision={revision}
+          <FileDrawer key={root.id} root={root} open={drawer} selected={document?.entry} revision={revision}
             sort={prefs.sort} ascending={prefs.ascending} showHidden={prefs.hidden}
+            thumbnails={prefs.thumbnails} wrapNames={prefs.wrapNames}
             rename={editName?.surface === 'drawer' ? inlineRename : undefined}
-            onOpenFile={openEntry}
+            onOpenFile={(entry, siblings) => openEntry(entry, true, siblings)}
             onNewFile={target => makeNew('file', 'drawer', target)}
             onNewFolder={target => makeNew('folder', 'drawer', target)}
             onSettings={() => setMenu({ type: 'settings' })} onSort={() => setMenu({ type: 'sort' })}
@@ -972,7 +1070,7 @@ export function FilesScreen() {
         )}
         {gallery && (
           <View style={StyleSheet.absoluteFill}>
-            <Gallery images={gallery.images} initialId={gallery.initialId}
+            <Gallery images={gallery.images} initialId={gallery.initialId} wrapNames={prefs.wrapNames}
               onClose={() => setGallery(undefined)} onMore={entry => setMenu({ type: 'photo', entry })} />
           </View>
         )}
@@ -980,12 +1078,13 @@ export function FilesScreen() {
       <Sheet open={!!menu} title={
         menu?.type === 'entry' || menu?.type === 'document' || menu?.type === 'photo' ? menu.entry.name :
           menu?.type === 'settings' ? 'Settings' : menu?.type === 'sort' ? 'Sort files' :
-            menu?.type === 'startup' ? 'Startup folder' :
+            menu?.type === 'startup' ? 'Startup folder' : menu?.type === 'ancestors' ? 'Parent folders' :
             menu?.type === 'name' ? 'Rename' :
               menu?.type === 'properties' ? 'Properties' : menu?.type === 'archive' ? 'Compress to ZIP' :
                 menu?.type === 'destination' ? (menu.transfer === 'move' ? 'Move to folder' : 'Copy to folder') :
-                  menu?.type === 'new' ? 'New' : 'Browse'
+                  menu?.type === 'new' ? 'New' : menu?.type === 'path' ? 'Open path' : 'Browse'
       } onClose={() => setMenu(undefined)} onAfterClose={finishMenuDismissal}
+        wrapTitle={prefs.wrapNames && (menu?.type === 'entry' || menu?.type === 'document' || menu?.type === 'photo')}
         tall={menu?.type === 'settings' || menu?.type === 'destination' || menu?.type === 'entry'}>
         {menu?.type === 'new' && <View style={styles.group}>
           <RowAction icon={FilePenLine} label="creat" onPress={() => makeNew('file', 'list')} />
@@ -998,18 +1097,33 @@ export function FilesScreen() {
             updateDocument({ parked: false });
             setMenu(undefined);
           }} />}
-          {!prefs.samuel && <RowAction icon={FolderOpen} label="Add a device folder" onPress={attachFolder} />}
+          {deviceActions}
           {folder && !onWelcome && <>
             <RowAction icon={Bookmark} label={saved.bookmarks.some(item => item.id === folder.id) ? 'Remove folder bookmark' : 'Bookmark this folder'}
               onPress={() => toggleBookmark(folder)} />
-            <RowAction icon={House} label={startup?.id === folder.id ? 'Use welcome at startup' : 'Open this folder at startup'}
-              onPress={() => setStartup(startup?.id === folder.id ? undefined : folder)} />
+            {!isRootEntry(folder) && <RowAction icon={House}
+              label={startup?.id === folder.id ? 'Use welcome at startup' : 'Open this folder at startup'}
+              onPress={() => setStartup(startup?.id === folder.id ? undefined : folder)} />}
             <RowAction icon={RefreshCw} label="Refresh" onPress={() => { refresh(); setMenu(undefined); }} />
           </>}
           <RowAction icon={Upload} label="Import files" detail={folder?.name} onPress={importIntoFolder} />
           {!onWelcome && <RowAction icon={House} label="Welcome screen" onPress={() => { setMenu(undefined); goWelcome(); }} />}
           <RowAction icon={Settings} label="Settings" onPress={() => setMenu({ type: 'settings' })} />
         </View>}
+        {menu?.type === 'path' && <>
+          <View style={screen.form}>
+            <Text style={styles.label}>Absolute path</Text>
+            <TextInput accessibilityLabel="Absolute path" value={path} onChangeText={setPath}
+              autoCapitalize="none" autoCorrect={false} spellCheck={false} placeholder="/sdcard/Download" returnKeyType="go"
+              placeholderTextColor={colors.muted} style={screen.nameInput} onSubmitEditing={() => openPath(path, true)} />
+            {!!pathError && <Text accessibilityLiveRegion="polite" selectable style={screen.pathError}>{pathError}</Text>}
+            <Pressable disabled={!path || busy} accessibilityRole="button" onPress={() => openPath(path, true)}
+              style={[styles.button, (!path || busy) && styles.disabled]}>
+              <Text style={styles.buttonText}>{busy ? 'Working…' : rootEnabled ? 'Open as root' : 'Open'}</Text>
+            </Pressable>
+          </View>
+          {rootAction && <View style={styles.group}>{rootAction}</View>}
+        </>}
         {menu?.type === 'sort' && <View style={styles.group}>
           {sorts.map(({ key, label }) => <RowAction key={key} icon={ArrowUpDown} label={label}
             detail={prefs.sort === key ? 'Selected' : undefined}
@@ -1030,12 +1144,17 @@ export function FilesScreen() {
               setSaved(state => ({ ...state, home: picked }));
               goTo(picked);
             }))} />}
+          {rootAction}
           <RowAction icon={House} label="Startup folder" detail={startup?.name ?? 'Welcome screen'}
             onPress={() => setMenu({ type: 'startup' })} />
           <RowAction icon={Picture} label="Wadi el-Hol artwork" detail={prefs.inscriptions ? 'Shown on the home screen' : 'Hidden'}
             onPress={() => setPreference({ inscriptions: !prefs.inscriptions })} />
           <RowAction icon={prefs.grid ? Grid2X2 : List} label="Default layout" detail={prefs.grid ? 'Grid' : 'List'}
             onPress={() => setPreference({ grid: !prefs.grid })} />
+          <RowAction icon={Picture} label="File thumbnails" detail={prefs.thumbnails ? 'Shown' : 'Hidden'}
+            onPress={() => setPreference({ thumbnails: !prefs.thumbnails })} />
+          <RowAction icon={Type} label="filenames: wrap full vs appreviate" detail={prefs.wrapNames ? 'Wrap full' : 'Appreviate'}
+            onPress={() => setPreference({ wrapNames: !prefs.wrapNames })} />
           <RowAction icon={Eye} label="Hidden files" detail={prefs.hidden ? 'Shown' : 'Hidden'}
             onPress={() => setPreference({ hidden: !prefs.hidden })} />
           <RowAction icon={BookOpen} label="Open text files in" detail={prefs.reading ? 'Reading view' : 'Source mode'}
@@ -1043,11 +1162,15 @@ export function FilesScreen() {
           <RowAction icon={Type} label="Editor text size" detail={prefs.fontSize + ' pt'}
             onPress={() => setPreference({ fontSize: prefs.fontSize >= 22 ? 14 : prefs.fontSize + 2 })} />
         </View>}
+        {menu?.type === 'ancestors' && <View style={styles.group}>
+          {menu.entries.map(entry => <RowAction key={entry.id} icon={Folder} label={entry.name}
+            onPress={() => { setMenu(undefined); goTo(entry); }} />)}
+        </View>}
         {menu?.type === 'startup' && <View style={styles.group}>
           <RowAction icon={House} label="Welcome screen" detail={!startup ? 'Selected' : undefined}
             onPress={() => setStartup()} />
           {[folder, home, ...places].filter((entry, index, all): entry is Entry =>
-            !!entry?.folder && all.findIndex(other => other?.id === entry.id) === index)
+            !!entry?.folder && !isRootEntry(entry) && all.findIndex(other => other?.id === entry.id) === index)
             .map(entry => <RowAction key={entry.id} icon={Folder} label={entry.name}
               detail={startup?.id === entry.id ? 'Selected' : undefined}
               onPress={() => setStartup(entry)} />)}
@@ -1083,7 +1206,8 @@ export function FilesScreen() {
               {fileActions([entry])}
             </View>
             <View style={styles.group}>
-              {entry.folder && <RowAction icon={House} label="Open this folder at startup" onPress={() => setStartup(entry)} />}
+              {entry.folder && !isRootEntry(entry) && <RowAction icon={House} label="Open this folder at startup"
+                onPress={() => setStartup(entry)} />}
               {entry.parent && <>
                 <RowAction icon={Pencil} label="Rename" onPress={() => promptRename(entry)} />
                 <RowAction icon={Copy} label="Copy" onPress={() => toClipboard([entry], 'copy')} />
@@ -1128,19 +1252,13 @@ const screen = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', minHeight: 73, paddingHorizontal: 12,
     gap: 3, backgroundColor: colors.rail,
   },
-  title: { color: colors.text, flex: 1, fontWeight: '700', fontSize: 26, marginLeft: 4 },
+  title: { color: colors.text, flex: 1, fontWeight: '700', fontSize: 26, marginLeft: 4, paddingVertical: 6 },
   titleButton: { flex: 1, minHeight: 48, justifyContent: 'center' },
   titleField: { flex: 1, fontWeight: '700', fontSize: 24, marginLeft: 2 },
   search: {
     flex: 1, minHeight: 44, borderRadius: 10, paddingHorizontal: 11,
     fontSize: 17, color: colors.text, backgroundColor: colors.panel,
   },
-  path: { minHeight: 52, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.rail, paddingHorizontal: 15 },
-  crumbs: { gap: 6, alignItems: 'center', paddingBottom: 6 },
-  crumbGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  crumb: { minHeight: 40, justifyContent: 'center', borderRadius: 10, paddingHorizontal: 12, maxWidth: 220 },
-  currentCrumb: { backgroundColor: colors.selected },
-  crumbText: { fontSize: 14, color: colors.lavender },
   listHeader: {
     flexDirection: 'row', alignItems: 'center', minHeight: 50, paddingHorizontal: 20, paddingRight: 13,
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line, gap: 7,
@@ -1149,6 +1267,7 @@ const screen = StyleSheet.create({
   sortText: { color: colors.lavender, fontSize: 14 },
   list: { flex: 1 },
   placesActions: { paddingHorizontal: 12 },
+  pathError: { color: colors.danger, fontSize: 14 },
   tabs: {
     flexDirection: 'row', backgroundColor: colors.rail, borderTopWidth: 1,
     borderColor: colors.line, paddingVertical: 6, paddingHorizontal: 8, gap: 5,

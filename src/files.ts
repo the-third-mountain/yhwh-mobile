@@ -2,7 +2,7 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
 import { PermissionsAndroid, Platform } from 'react-native';
-import storageAccess, { type FolderGrant } from '../modules/yhwh-storage-access/src/YhwhStorageAccessModule';
+import storageAccess, { type FolderGrant, type ListedEntry } from '../modules/yhwh-storage-access/src/YhwhStorageAccessModule';
 
 export type Entry = {
   id: string;
@@ -14,6 +14,8 @@ export type Entry = {
   modified: number | null;
   mime: string;
   bookmark?: string;
+  symlink?: boolean;
+  regular?: boolean;
 };
 
 export type Sort = 'name' | 'newest' | 'largest';
@@ -23,6 +25,8 @@ const binaryMime = 'application/octet-stream';
 const maxTextBytes = 2 * 1024 * 1024;
 const localRootId = 'app-files';
 const deviceRootId = 'device-storage';
+const androidRootUri = 'file:///';
+const elevatedRootUri = 'yhwh-root:///';
 const externalStorageProvider = 'com.android.externalstorage.documents';
 const pdfMime = 'application/pdf';
 const imageTypes = new Map(Object.entries({
@@ -42,6 +46,19 @@ const imageTypes = new Map(Object.entries({
   tif: 'image/tiff',
   tiff: 'image/tiff',
   webp: 'image/webp',
+}));
+const videoTypes = new Map(Object.entries({
+  '3g2': 'video/3gpp2',
+  '3gp': 'video/3gpp',
+  avi: 'video/x-msvideo',
+  m4v: 'video/mp4',
+  mkv: 'video/x-matroska',
+  mov: 'video/quicktime',
+  mp4: 'video/mp4',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+  ogv: 'video/ogg',
+  webm: 'video/webm',
 }));
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const markdownName = /\.(?:md|markdown|mdown)$/i;
@@ -71,8 +88,8 @@ function labelFor(path: File | Directory): string {
 function mimeFor(name: string): string {
   const extension = /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
   if (extension === 'pdf') return pdfMime;
-  const image = extension ? imageTypes.get(extension) : undefined;
-  if (image) return image;
+  const media = extension ? imageTypes.get(extension) ?? videoTypes.get(extension) : undefined;
+  if (media) return media;
   if (markdownName.test(name)) return 'text/markdown';
   if (/\.json$/i.test(name)) return 'application/json';
   if (/\.csv$/i.test(name)) return 'text/csv';
@@ -93,12 +110,22 @@ function makeEntry(path: File | Directory, parent: Entry | null, name = labelFor
       const info = path.info();
       size = info.size ?? null;
       modified = info.modificationTime ?? null;
-      if (path.type && path.type !== binaryMime) mime = path.type;
+      const type = path.type;
+      if (type && type !== binaryMime) mime = type;
     } catch {
       // Some document providers omit metadata while still allowing content access.
     }
   }
   return { id, uri: path.uri, name, folder, parent, size, modified, mime };
+}
+
+function listedEntry(row: ListedEntry, parent: Entry | null): Entry {
+  return {
+    id: identity(row.uri), uri: row.uri, name: row.name, folder: row.folder, parent,
+    size: row.size ?? null, modified: row.modified ?? null,
+    mime: row.folder ? folderMime : row.mime && row.mime !== binaryMime ? row.mime : mimeFor(row.name),
+    symlink: row.symlink, regular: row.regular,
+  };
 }
 
 function directory(entry: Entry): Directory {
@@ -115,20 +142,23 @@ function pathFor(entry: Entry): File | Directory {
   return entry.folder ? directory(entry) : file(entry);
 }
 
-function createChildFile(folder: Entry, name: string, mime: string): File {
+async function createChildFile(folder: Entry, name: string, mime: string): Promise<Entry> {
+  if (isDevicePath(folder) && storageAccess?.createPathChild) {
+    return listedEntry(await storageAccess.createPathChild(folder.uri, name, false), folder);
+  }
   if (entryRoot(folder).id === deviceRootId && storageAccess?.createSharedChild) {
-    return new File(storageAccess.createSharedChild(folder.uri, name, false));
+    return createdEntry(new File(storageAccess.createSharedChild(folder.uri, name, false)), folder, name);
   }
   const target = directory(folder);
   if (target.uri.startsWith('file://')) {
     const child = new File(target, name);
     child.create();
-    return child;
+    return createdEntry(child, folder, name);
   }
   // The system storage provider appends a default extension when the MIME
   // type disagrees with the filename. Its generic type preserves the name.
   const type = target.uri.startsWith(`content://${externalStorageProvider}/`) ? binaryMime : mime;
-  return target.createFile(name, type);
+  return createdEntry(target.createFile(name, type), folder, name);
 }
 
 function createdEntry(path: Directory | File, folder: Entry, requestedName: string): Entry {
@@ -144,6 +174,49 @@ export function entryRoot(entry: Entry): Entry {
   let root = entry;
   while (root.parent) root = root.parent;
   return root;
+}
+
+export function isRootEntry(entry: Entry): boolean {
+  return entry.uri.startsWith(elevatedRootUri);
+}
+
+function isDevicePath(entry: Entry): boolean {
+  return Platform.OS === 'android' && (isRootEntry(entry) || entryRoot(entry).uri === androidRootUri);
+}
+
+export function supportsDevicePaths(): boolean {
+  return Platform.OS === 'android' && !!storageAccess?.statPath;
+}
+
+export function supportsRootAccess(): boolean {
+  return supportsDevicePaths() && !!storageAccess?.requestRoot && !!storageAccess?.releaseRoot;
+}
+
+export async function setRootAccess(enabled: boolean): Promise<void> {
+  if (!supportsRootAccess()) throw new Error('Root access requires a native Android build of YHWH.');
+  if (enabled) await storageAccess!.requestRoot!();
+  else await storageAccess!.releaseRoot!();
+}
+
+export async function openDevicePath(path: string, asRoot = false): Promise<Entry> {
+  if (!supportsDevicePaths()) throw new Error('Device paths require a native Android build of YHWH.');
+  if (!path.startsWith('/') || path.includes('\u0000')) throw new Error('Enter an absolute path starting with /.');
+
+  const parts: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+
+  let uri = asRoot ? elevatedRootUri : androidRootUri;
+  let parent = listedEntry({ uri, name: '/', folder: true }, null);
+  for (const name of parts.slice(0, -1)) {
+    uri += (uri.endsWith('/') ? '' : '/') + encodeURIComponent(name);
+    parent = listedEntry({ uri, name, folder: true }, parent);
+  }
+  if (parts.length) uri += (uri.endsWith('/') ? '' : '/') + encodeURIComponent(parts[parts.length - 1]);
+  const row = await storageAccess!.statPath!(uri);
+  return listedEntry(row, parts.length ? parent : null);
 }
 
 export function isWithin(entry: Entry, ancestor: Entry): boolean {
@@ -223,22 +296,13 @@ export async function pickFolder(): Promise<Entry | null> {
 }
 
 export async function listEntries(folder: Entry): Promise<Entry[]> {
+  if (!folder.folder) throw new Error(`${folder.name} is a file.`);
+  const rows = await storageAccess?.listFolder?.(folder.uri);
+  if (rows) return rows.map(row => listedEntry(row, folder));
+
   const path = directory(folder);
   if (!path.exists) throw new Error(`${folder.name} is unavailable. Open its location again from cd.`);
-  const children = path.list();
-
-  // Some providers use opaque document IDs. Leaf folders can supply their
-  // display names without the recursive size calculation traversing a subtree.
-  const opaque = children.length > 0 && folder.uri.startsWith('content://') &&
-    !folder.uri.startsWith(`content://${externalStorageProvider}/`) &&
-    children.every(child => child instanceof File);
-  let labels: string[] | undefined;
-  if (opaque) {
-    try { labels = path.info().files; } catch { /* Use document IDs if the provider omits names. */ }
-  }
-  return children.map((child, index) => makeEntry(
-    child, folder, labels?.length === children.length ? labels[index] : undefined,
-  ));
+  return path.list().map(child => makeEntry(child, folder));
 }
 
 function relativeNames(entry: Entry, ancestor: Entry): string[] {
@@ -263,6 +327,9 @@ async function follow(folder: Entry, parts: string[]): Promise<Entry> {
 }
 
 export async function resolveEntry(entry: Entry): Promise<Entry> {
+  if (isDevicePath(entry) && storageAccess?.statPath) {
+    return listedEntry(await storageAccess.statPath(entry.uri), entry.parent);
+  }
   const root = entryRoot(entry);
   let location = root;
   if (root.id === localRootId) location = await appRoot();
@@ -271,11 +338,17 @@ export async function resolveEntry(entry: Entry): Promise<Entry> {
     if (!home) throw new Error('Allow access to phone storage first.');
     location = home;
   }
-  if (!directory(location).exists && root.bookmark && storageAccess?.restoreFolder) {
+  const sameLocation = identity(location.uri) === identity(root.uri);
+  if (sameLocation && pathFor(entry).exists) return entry === root ? location : entry;
+  let available = directory(location).exists;
+  if (!available && root.bookmark && storageAccess?.restoreFolder) {
     const granted = await storageAccess.restoreFolder(root.bookmark);
-    if (granted) location = grantedFolder(granted, root);
+    if (granted) {
+      location = grantedFolder(granted, root);
+      available = directory(location).exists;
+    }
   }
-  if (!directory(location).exists) throw new Error(`Open ${location.name} again from cd.`);
+  if (!available) throw new Error(`Open ${location.name} again from cd.`);
   return follow(location, relativeNames(entry, root));
 }
 
@@ -286,14 +359,14 @@ export async function remapEntry(entry: Entry, before: Entry, after: Entry): Pro
   return entry;
 }
 
-export function sortEntries(entries: Entry[], sort: Sort, ascending = sort === 'name'): Entry[] {
+export function sortEntries(entries: Entry[], sort: Sort, ascending = sort === 'name', pins?: ReadonlySet<string>): Entry[] {
   const direction = ascending ? 1 : -1;
+  const property = sort === 'newest' ? 'modified' : 'size';
   return [...entries].sort((left, right) => {
+    if (pins?.has(left.id) !== pins?.has(right.id)) return pins?.has(left.id) ? -1 : 1;
     if (left.folder !== right.folder) return left.folder ? -1 : 1;
-    const byName = names.compare(left.name, right.name);
-    if (sort === 'name') return direction * byName;
-    const property = sort === 'newest' ? 'modified' : 'size';
-    return direction * ((left[property] ?? 0) - (right[property] ?? 0)) || byName;
+    if (sort === 'name') return direction * names.compare(left.name, right.name);
+    return direction * ((left[property] ?? 0) - (right[property] ?? 0)) || names.compare(left.name, right.name);
   });
 }
 
@@ -318,9 +391,10 @@ export async function searchEntries(folder: Entry, query: string, signal?: Abort
       if (next === folder) throw error;
       continue;
     }
+    if (signal?.aborted) return [];
     for (const child of children) {
       if (child.name.toLocaleLowerCase().includes(needle)) results.push(child);
-      if (child.folder) pending.push(child);
+      if (child.folder && !child.symlink) pending.push(child);
       scanned += 1;
       if (scanned >= 20_000 || results.length >= 1_000) return results;
     }
@@ -328,20 +402,25 @@ export async function searchEntries(folder: Entry, query: string, signal?: Abort
   return results;
 }
 
-function validateName(name: string): void {
-  if (!name.trim() || name === '.' || name === '..' || /[/\\\u0000]/.test(name)) {
+function validateName(name: string, folder: Entry): void {
+  if (!name || name === '.' || name === '..' || /[/\u0000]/.test(name) ||
+    (!isDevicePath(folder) && (!name.trim() || name.includes('\\')))) {
     throw new Error('Enter a single file or folder name.');
   }
 }
 
 async function expectAvailable(folder: Entry, name: string): Promise<void> {
-  validateName(name);
+  validateName(name, folder);
   if ((await listEntries(folder)).some(item => item.name === name)) {
     throw new Error(`${name} already exists.`);
   }
 }
 
 export async function createFolder(folder: Entry, name: string): Promise<Entry> {
+  if (isDevicePath(folder) && storageAccess?.createPathChild) {
+    validateName(name, folder);
+    return listedEntry(await storageAccess.createPathChild(folder.uri, name, true), folder);
+  }
   await expectAvailable(folder, name);
   if (entryRoot(folder).id === deviceRootId && storageAccess?.createSharedChild) {
     return createdEntry(new Directory(storageAccess.createSharedChild(folder.uri, name, true)), folder, name);
@@ -356,15 +435,22 @@ export async function createFolder(folder: Entry, name: string): Promise<Entry> 
 }
 
 export async function createFile(folder: Entry, name: string, text = ''): Promise<Entry> {
-  await expectAvailable(folder, name);
-  const target = createChildFile(folder, name, mimeFor(name));
+  validateName(name, folder);
+  if (!isDevicePath(folder)) await expectAvailable(folder, name);
+  return saveChildFile(folder, name, mimeFor(name), async target => {
+    if (text) await writeText(target, text);
+  });
+}
+
+async function saveChildFile(folder: Entry, name: string, mime: string, write: (target: Entry) => Promise<void>): Promise<Entry> {
+  const target = await createChildFile(folder, name, mime);
   try {
-    if (text) await target.write(text);
-    return createdEntry(target, folder, name);
+    await write(target);
   } catch (error) {
-    try { target.delete(); } catch { /* Keep the write error. */ }
+    await deleteEntry(target).catch(() => {});
     throw error;
   }
+  return isDevicePath(target) ? resolveEntry(target) : createdEntry(file(target), folder, name);
 }
 
 export function isMarkdown(entry: Entry): boolean {
@@ -380,24 +466,37 @@ export function isPdf(entry: Entry): boolean {
 }
 
 export function isImage(entry: Entry): boolean {
-  return !entry.folder && (entry.mime.toLowerCase().startsWith('image/') || mimeFor(entry.name).startsWith('image/'));
+  return !entry.folder && entry.regular !== false &&
+    (entry.mime.toLowerCase().startsWith('image/') || mimeFor(entry.name).startsWith('image/'));
+}
+
+export function isVideo(entry: Entry): boolean {
+  return !entry.folder && entry.regular !== false &&
+    (entry.mime.toLowerCase().startsWith('video/') || mimeFor(entry.name).startsWith('video/'));
+}
+
+function requireReadableFile(entry: Entry): void {
+  if (entry.folder || entry.regular === false) throw new Error(`${entry.name} is not a regular file.`);
 }
 
 export async function readText(entry: Entry): Promise<string> {
-  const target = file(entry);
-  if ((target.size ?? 0) > maxTextBytes) {
+  requireReadableFile(entry);
+  const target = isRootEntry(entry) ? undefined : file(entry);
+  if ((target?.size ?? entry.size ?? 0) > maxTextBytes) {
     throw new Error('This file is larger than the 2 MB editor limit. Open it in another app.');
   }
-  const text = await target.text();
+  const text = target ? await target.text() : await storageAccess!.readRootText!(entry.uri, maxTextBytes);
   if (text.includes('\u0000')) throw new Error('This file contains binary data.');
   return text;
 }
 
 export async function writeText(entry: Entry, text: string): Promise<void> {
-  const target = file(entry);
+  requireReadableFile(entry);
   const bytes = new TextEncoder().encode(text);
-  if (!target.exists) throw new Error(`${entry.name} is no longer available.`);
   if (bytes.length > maxTextBytes) throw new Error('This file exceeds the 2 MB editor limit.');
+  if (isRootEntry(entry)) return storageAccess!.writeRootText!(entry.uri, text);
+  const target = file(entry);
+  if (!target.exists) throw new Error(`${entry.name} is no longer available.`);
   if (!entry.uri.startsWith('content://')) {
     await target.write(bytes);
     return;
@@ -414,10 +513,18 @@ export async function writeText(entry: Entry, text: string): Promise<void> {
 
 export async function deleteEntry(entry: Entry): Promise<void> {
   if (!entry.parent) throw new Error('Choose an item inside this location.');
+  if (storageAccess?.deletePath && (isDevicePath(entry) || entry.symlink)) {
+    return storageAccess.deletePath(entry.uri);
+  }
   pathFor(entry).delete();
 }
 
-async function copyFileContents(source: File, target: File): Promise<void> {
+export async function copyFileContents(sourceUri: string, targetUri: string): Promise<void> {
+  if ([sourceUri, targetUri].some(uri => uri.startsWith(elevatedRootUri))) {
+    return storageAccess!.copyPathContents!(sourceUri, targetUri);
+  }
+  const source = new File(sourceUri);
+  const target = new File(targetUri);
   if (!target.uri.startsWith('content://')) {
     await source.copy(target, { overwrite: true });
     return;
@@ -439,15 +546,15 @@ async function copyFileContents(source: File, target: File): Promise<void> {
 
 async function copyAs(entry: Entry, folder: Entry, name: string, visited = new Set<string>()): Promise<Entry> {
   if (visited.has(entry.id)) throw new Error('This folder ancestry contains a cycle.');
-  if (!entry.folder) {
-    const target = createChildFile(folder, name, entry.mime);
-    try {
-      await copyFileContents(file(entry), target);
-      return createdEntry(target, folder, name);
-    } catch (error) {
-      try { if (target.exists) target.delete(); } catch { /* Preserve the copy error. */ }
-      throw error;
+  if (entry.symlink) {
+    if (storageAccess?.copyPathLink && !folder.uri.startsWith('content://')) {
+      return listedEntry(await storageAccess.copyPathLink(entry.uri, folder.uri, name), folder);
     }
+    throw new Error(`This destination does not support copying the symbolic link ${entry.name}.`);
+  }
+  if (!entry.folder) {
+    requireReadableFile(entry);
+    return saveChildFile(folder, name, entry.mime, target => copyFileContents(entry.uri, target.uri));
   }
 
   visited.add(entry.id);
@@ -479,6 +586,10 @@ export async function renameEntry(entry: Entry, name: string): Promise<Entry> {
   const folder = entry.parent;
   if (!folder) throw new Error('Choose an item inside this location.');
   if (entry.name === name) return entry;
+  if (isDevicePath(entry) && storageAccess?.movePath) {
+    validateName(name, folder);
+    return listedEntry(await storageAccess.movePath(entry.uri, folder.uri, name), folder);
+  }
   await expectAvailable(folder, name);
   if (entry.uri.startsWith('content://')) return removeOriginal(entry, await copyAs(entry, folder, name));
   const source = pathFor(entry);
@@ -488,14 +599,39 @@ export async function renameEntry(entry: Entry, name: string): Promise<Entry> {
 
 export async function copyEntry(entry: Entry, folder: Entry): Promise<Entry> {
   if (!entry.parent) throw new Error('Choose an item inside this location.');
-  if (entry.folder && isWithin(folder, entry)) throw new Error('A folder cannot contain itself.');
-  await expectAvailable(folder, entry.name);
+  await guardTransfer(entry, folder);
+  validateName(entry.name, folder);
+  if (!isDevicePath(folder)) await expectAvailable(folder, entry.name);
   return copyAs(entry, folder, entry.name);
+}
+
+async function guardTransfer(entry: Entry, folder: Entry): Promise<void> {
+  if (!entry.folder || entry.symlink) return;
+  if (isWithin(folder, entry)) throw new Error('A folder cannot contain itself.');
+  const canonicalPath = storageAccess?.canonicalPath;
+  if (canonicalPath && (isDevicePath(entry) || isDevicePath(folder)) &&
+    [entry, folder].every(item => item.uri.startsWith('file://') || isRootEntry(item))) {
+    const [source, target] = await Promise.all([canonicalPath(entry.uri), canonicalPath(folder.uri)]);
+    if (source === target || target.startsWith(source.endsWith('/') ? source : source + '/')) {
+      throw new Error('A folder cannot contain itself.');
+    }
+  }
 }
 
 export async function moveEntry(entry: Entry, folder: Entry): Promise<Entry> {
   if (!entry.parent) throw new Error('Choose an item inside this location.');
   if (entry.parent.id === folder.id) return entry;
+  if ((isDevicePath(entry) || isDevicePath(folder)) && storageAccess?.movePath &&
+    ((entry.uri.startsWith('file://') && folder.uri.startsWith('file://')) || (isRootEntry(entry) && isRootEntry(folder)))) {
+    await guardTransfer(entry, folder);
+    validateName(entry.name, folder);
+    try {
+      return listedEntry(await storageAccess.movePath(entry.uri, folder.uri, entry.name), folder);
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'ERR_CROSS_DEVICE_MOVE') throw error;
+      return removeOriginal(entry, await copyEntry(entry, folder));
+    }
+  }
   if (entry.folder && isWithin(folder, entry)) throw new Error('A folder cannot contain itself.');
   if (entry.uri.startsWith('file://') && folder.uri.startsWith('file://')) {
     await expectAvailable(folder, entry.name);
@@ -523,34 +659,48 @@ export async function importFiles(folder: Entry): Promise<Entry[]> {
   const imported: Entry[] = [];
   for (const asset of result.assets) {
     const name = availableName(asset.name, existing);
-    validateName(name);
-    const source = new File(asset.uri);
-    const target = createChildFile(folder, name, asset.mimeType ?? mimeFor(name));
-    try {
-      await copyFileContents(source, target);
-      const entry = createdEntry(target, folder, name);
-      imported.push(entry);
-      existing.add(entry.name);
-    } catch (error) {
-      try { if (target.exists) target.delete(); } catch { /* Preserve the import error. */ }
-      throw error;
-    }
+    validateName(name, folder);
+    const entry = await saveChildFile(folder, name, asset.mimeType ?? mimeFor(name),
+      target => copyFileContents(asset.uri, target.uri));
+    imported.push(entry);
+    existing.add(entry.name);
   }
   return imported;
 }
 
 export async function uriForSharing(entry: Entry): Promise<string> {
-  const source = file(entry);
-  if (!source.exists) throw new Error(`${entry.name} is no longer available.`);
-  if (entryRoot(entry).id === localRootId) return source.uri;
-  const share = new Directory(Paths.cache, `share-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  share.create();
-  const target = new File(share, entry.name);
+  if (entryRoot(entry).id === localRootId) {
+    const source = file(entry);
+    if (!source.exists) throw new Error(`${entry.name} is no longer available.`);
+    return source.uri;
+  }
+  return (await stageFile(entry)).file.uri;
+}
+
+export function temporaryFile(name: string): { file: File; dispose: () => void } {
+  const directory = new Directory(Paths.cache, `view-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  directory.create();
+  const dispose = () => { try { directory.delete(); } catch { /* Android may have cleared the cache. */ } };
   try {
-    await source.copy(target);
-    return target.uri;
+    const filename = name.replace(/[/\u0000]/g, '_');
+    const leaf = !filename || filename === '.' || filename === '..' ? 'file' : filename;
+    const target = new File(directory.uri.replace(/\/$/, '') + '/' + encodeURIComponent(leaf));
+    target.create();
+    return { file: target, dispose };
   } catch (error) {
-    try { share.delete(); } catch { /* Preserve the export error. */ }
+    dispose();
+    throw error;
+  }
+}
+
+export async function stageFile(entry: Entry): Promise<ReturnType<typeof temporaryFile>> {
+  requireReadableFile(entry);
+  const temporary = temporaryFile(entry.name);
+  try {
+    await copyFileContents(entry.uri, temporary.file.uri);
+    return temporary;
+  } catch (error) {
+    temporary.dispose();
     throw error;
   }
 }
@@ -560,21 +710,23 @@ function openingMime(entry: Entry): string {
   return entry.mime && entry.mime !== binaryMime ? entry.mime : mimeFor(entry.name);
 }
 
-async function previewTarget(entry: Entry): Promise<File> {
-  const source = file(entry);
-  if (!source.exists) throw new Error(`${entry.name} is no longer available.`);
-  // Expo's FileProvider only serves the app's internal files and cache. A document
-  // provider URI is shareable as-is, while a raw phone-storage path needs staging.
-  return entryRoot(entry).id === deviceRootId ? new File(await uriForSharing(entry)) : source;
-}
-
-async function launchAndroidViewer(entry: Entry, target: File, chooser: boolean): Promise<boolean> {
+async function launchAndroidViewer(entry: Entry, chooser: boolean): Promise<boolean> {
   if (Platform.OS !== 'android' || !storageAccess?.openFile) return false;
+  requireReadableFile(entry);
   const mime = openingMime(entry);
-  const fromProvider = target.uri.startsWith('content://');
-  let launched = await storageAccess.openFile(fromProvider ? target.uri : target.contentUri, mime, chooser);
-  if (launched === 'cannot-grant' && fromProvider) {
-    // Some providers allow this app to read a document but prohibit forwarding its URI.
+  let uri: string;
+  if (isRootEntry(entry)) {
+    uri = new File(await uriForSharing(entry)).contentUri;
+  } else if (entry.uri.startsWith('file://') && !isSandboxLocation(entry)) {
+    uri = await storageAccess.sharedContentUri?.(entry.uri) ?? new File(await uriForSharing(entry)).contentUri;
+  } else {
+    const source = file(entry);
+    if (!source.exists) throw new Error(`${entry.name} is no longer available.`);
+    uri = entry.uri.startsWith('content://') ? entry.uri : source.contentUri;
+  }
+  let launched = await storageAccess.openFile(uri, mime, chooser);
+  if (launched === 'cannot-grant' && !isSandboxLocation(entry) && !isRootEntry(entry)) {
+    // A document provider can allow reading while prohibiting forwarding its URI.
     const staged = new File(await uriForSharing(entry));
     launched = await storageAccess.openFile(staged.contentUri, mime, chooser);
   }
@@ -584,8 +736,8 @@ async function launchAndroidViewer(entry: Entry, target: File, chooser: boolean)
 }
 
 export async function previewEntry(entry: Entry): Promise<void> {
-  const target = await previewTarget(entry);
-  if (await launchAndroidViewer(entry, target, false)) return;
+  if (await launchAndroidViewer(entry, false)) return;
+  const target = file(entry);
   const mimeType = openingMime(entry);
   if (!await target.canPreview({ mimeType })) {
     throw new Error(`The system cannot preview ${entry.name}. Try Open in.`);
@@ -594,10 +746,7 @@ export async function previewEntry(entry: Entry): Promise<void> {
 }
 
 export async function openEntryIn(entry: Entry): Promise<void> {
-  if (Platform.OS === 'android' && storageAccess?.openFile) {
-    await launchAndroidViewer(entry, await previewTarget(entry), true);
-    return;
-  }
+  if (await launchAndroidViewer(entry, true)) return;
   const uri = await uriForSharing(entry);
   const mime = openingMime(entry);
   if (Platform.OS === 'ios' && await storageAccess?.openIn?.(uri, mime)) return;

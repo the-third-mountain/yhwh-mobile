@@ -1,16 +1,16 @@
-import { Image } from 'expo-image';
 import { Archive, CheckCircle2, Circle, File, FileCode, FileImage, FileMusic, FileText, FileVideo, Folder, MoreVertical } from 'lucide-react-native';
 import { useLayoutEffect, useRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FileThumbnail, thumbnailVisibility, useVisibleFileIds } from './file-thumbnail';
 import type { Entry } from './files';
-import { isText } from './files';
+import { isImage, isText, isVideo } from './files';
 import { RenameField, type InlineRename } from './rename-field';
 import { colors, IconButton, styles } from './ui';
 
 function fileIcon(entry: Entry) {
   if (entry.folder) return Folder;
-  if (entry.mime.startsWith('image/')) return FileImage;
-  if (entry.mime.startsWith('video/')) return FileVideo;
+  if (isImage(entry)) return FileImage;
+  if (isVideo(entry)) return FileVideo;
   if (entry.mime.startsWith('audio/')) return FileMusic;
   if (/\.(zip|gz|tar|7z|rar)$/i.test(entry.name)) return Archive;
   if (/\.(json|html|js|ts|css|xml)$/i.test(entry.name)) return FileCode;
@@ -24,14 +24,18 @@ function sizeLabel(size: number | null) {
   return (size / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-export function FileList({ entries, list, loading, empty, error, grid, search, rename, selection, onPress, onMore, onSelect, onRefresh }: {
+export function FileList({ entries, list, folderId, loading, empty, error, grid, search, thumbnails, wrapNames,
+  rename, selection, onPress, onMore, onSelect, onRefresh }: {
   entries: Entry[];
   list: string;
+  folderId?: string;
   loading: boolean;
   empty: string;
   error?: string;
   grid: boolean;
   search: boolean;
+  thumbnails: boolean;
+  wrapNames: boolean;
   rename?: InlineRename;
   selection: ReadonlySet<string>;
   onPress: (entry: Entry) => void;
@@ -42,6 +46,7 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
   const { width } = useWindowDimensions();
   const columns = grid ? (width >= 750 ? 3 : 2) : 1;
   const listRef = useRef<FlatList<Entry>>(null);
+  const { visibleIds, onViewableItemsChanged } = useVisibleFileIds();
   const renamingId = rename?.entry.id;
   // Keep the new row in view during editing. The current sort order applies
   // again when the name is accepted.
@@ -52,9 +57,10 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
   }, [renamingId]);
 
   return (
-    <FlatList ref={listRef} key={list + ':' + columns} accessibilityLabel={list} data={displayed}
+    <FlatList ref={listRef} key={`${list}:${folderId ?? ''}:${columns}`} accessibilityLabel={list} data={displayed}
       numColumns={columns} keyExtractor={entry => entry.id}
       keyboardShouldPersistTaps="handled"
+      windowSize={7} viewabilityConfig={thumbnailVisibility} onViewableItemsChanged={onViewableItemsChanged}
       refreshControl={<RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={colors.lavender} />}
       contentContainerStyle={file.content} extraData={selection}
       ListEmptyComponent={loading ? <ActivityIndicator color={colors.lavender} style={{ padding: 24 }} /> :
@@ -68,14 +74,14 @@ export function FileList({ entries, list, loading, empty, error, grid, search, r
         const targetStyle = [file.target, grid && file.tileTarget];
         const itemContent = <>
           <View style={[file.glyph, { backgroundColor: item.folder ? '#3b3129' : colors.selected }]}>
-            {!item.folder && item.mime.startsWith('image/') && item.uri.startsWith('file:') ?
-              <Image source={item.uri} style={file.thumbnail} contentFit="cover" recyclingKey={item.id} /> :
-              <Icon size={22} strokeWidth={1.7} color={tint} />}
+            <FileThumbnail entry={item} size={43} enabled={thumbnails && visibleIds.has(item.id)}>
+              <Icon size={22} strokeWidth={1.7} color={tint} />
+            </FileThumbnail>
           </View>
           <View style={file.info}>
             {editing ? <RenameField label={item.folder ? 'Folder name' : 'File name'} name={item.name}
               onFinish={editing.onFinish} onDraft={editing.onDraft} style={file.nameField} /> :
-              <Text numberOfLines={1} style={file.name}>{item.name}</Text>}
+              <Text numberOfLines={wrapNames ? undefined : 1} style={file.name}>{item.name}</Text>}
             {detail ? <Text numberOfLines={1} style={file.detail}>{detail}</Text> : null}
           </View>
         </>;
@@ -116,7 +122,6 @@ const file = StyleSheet.create({
   },
   tileTarget: { flexDirection: 'column', alignItems: 'flex-start', gap: 8, padding: 10, minHeight: 112 },
   glyph: { width: 43, height: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 11, overflow: 'hidden' },
-  thumbnail: { width: 43, height: 43 },
   info: { flex: 1, justifyContent: 'center', gap: 3, alignSelf: 'stretch' },
   name: { color: colors.text, fontSize: 16, fontWeight: '500' },
   nameField: { fontSize: 16, fontWeight: '500' },

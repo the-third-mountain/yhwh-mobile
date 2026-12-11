@@ -1,7 +1,7 @@
 import { Save } from 'lucide-react-native';
 import MarkdownIt from 'markdown-it';
-import type { ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { memo, type ReactElement, type ReactNode } from 'react';
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { Easing, ReduceMotion, SlideInRight } from 'react-native-reanimated';
 import { isMarkdown, type Entry } from './files';
 import { colors, styles } from './ui';
@@ -43,8 +43,8 @@ function Inline({ tokens }: { tokens: Token[] }) {
   });
 }
 
-function ReadingView({ content, fontSize }: { content: string; fontSize: number }) {
-  const nodes: ReactNode[] = [];
+const ReadingView = memo(function ReadingView({ content, fontSize }: { content: string; fontSize: number }) {
+  const nodes: ReactElement[] = [];
   const lists: { type: string; next: number }[] = [];
   let prefix = '';
   let heading = '';
@@ -98,8 +98,9 @@ function ReadingView({ content, fontSize }: { content: string; fontSize: number 
         break;
     }
   });
-  return <>{nodes}</>;
-}
+  return <FlatList data={nodes} keyExtractor={node => String(node.key)} renderItem={({ item }) => item}
+    contentContainerStyle={doc.read} keyboardShouldPersistTaps="handled" windowSize={7} />;
+});
 
 export function DocumentPane({ document, fontSize, saving, onDraft, onSave }: {
   document: Document;
@@ -129,11 +130,10 @@ export function DocumentPane({ document, fontSize, saving, onDraft, onSave }: {
       </View>
     );
   }
+  if (isMarkdown(entry)) return <ReadingView content={draft} fontSize={fontSize} />;
   return (
     <ScrollView contentContainerStyle={doc.read} keyboardShouldPersistTaps="handled">
-      {isMarkdown(entry) ?
-        <ReadingView content={draft} fontSize={fontSize} /> :
-        <Text selectable style={[doc.paragraph, { fontSize, lineHeight: Math.ceil(fontSize * 1.5) }]}>{draft || 'Empty file'}</Text>}
+      <Text selectable style={[doc.paragraph, { fontSize, lineHeight: Math.ceil(fontSize * 1.5) }]}>{draft || 'Empty file'}</Text>
     </ScrollView>
   );
 }

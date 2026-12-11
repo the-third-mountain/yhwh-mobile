@@ -1,10 +1,10 @@
 import { Image } from 'expo-image';
-import { ArrowLeft, EllipsisVertical, ImageOff } from 'lucide-react-native';
+import { ArrowLeft, EllipsisVertical, Image as Picture, ImageOff } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View, type ListViewToken } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, type ListViewToken } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { Entry } from './files';
+import { isRootEntry, stageFile, type Entry } from './files';
 import { colors, IconButton } from './ui';
 
 const thumbnailSize = 64;
@@ -14,6 +14,31 @@ const visiblePage = { itemVisiblePercentThreshold: 70 };
 
 function GalleryImage({ entry, thumbnail, active }: { entry: Entry; thumbnail?: boolean; active: boolean }) {
   const [failed, setFailed] = useState(false);
+  const [stagedUri, setStagedUri] = useState<string>();
+  const elevated = isRootEntry(entry);
+  useEffect(() => {
+    if (!elevated || thumbnail || !active) return;
+    let mounted = true;
+    let staged: Awaited<ReturnType<typeof stageFile>> | undefined;
+    void stageFile(entry).then(file => {
+      if (mounted) {
+        staged = file;
+        setStagedUri(file.file.uri);
+      } else file.dispose();
+    }).catch(() => { if (mounted) setFailed(true); });
+    return () => {
+      mounted = false;
+      staged?.dispose();
+      setStagedUri(undefined);
+    };
+  }, [entry, elevated, thumbnail, active]);
+
+  if (elevated && (thumbnail || !active || (!failed && !stagedUri))) {
+    return <View style={gallery.unavailable}>
+      {thumbnail ? <Picture size={20} color={colors.muted} /> :
+        active ? <ActivityIndicator accessibilityLabel="Opening image" color={colors.lavender} /> : null}
+    </View>;
+  }
 
   return failed ? (
     <View style={gallery.unavailable}>
@@ -21,16 +46,17 @@ function GalleryImage({ entry, thumbnail, active }: { entry: Entry; thumbnail?: 
       {!thumbnail && <Text style={gallery.count}>Image unavailable</Text>}
     </View>
   ) : (
-    <Image source={entry.uri} style={gallery.image} recyclingKey={entry.id}
+    <Image source={elevated ? stagedUri : entry.uri} style={gallery.image} recyclingKey={entry.id}
       accessible={!thumbnail && active} accessibilityLabel={entry.name}
       autoplay={!thumbnail && active} enforceEarlyResizing
       cachePolicy="memory" contentFit={thumbnail ? 'cover' : 'contain'} onError={() => setFailed(true)} />
   );
 }
 
-export function Gallery({ images, initialId, onClose, onMore }: {
+export function Gallery({ images, initialId, wrapNames, onClose, onMore }: {
   images: Entry[];
   initialId: string;
+  wrapNames: boolean;
   onClose: () => void;
   onMore: (entry: Entry) => void;
 }) {
@@ -67,7 +93,7 @@ export function Gallery({ images, initialId, onClose, onMore }: {
     <View style={[gallery.screen, { paddingLeft: left, paddingRight: right }]}>
       <View style={gallery.header}>
         <IconButton icon={ArrowLeft} label="Back from photos" onPress={onClose} />
-        <Text accessibilityRole="header" style={gallery.name} numberOfLines={1} ellipsizeMode="middle">
+        <Text accessibilityRole="header" style={gallery.name} numberOfLines={wrapNames ? undefined : 1} ellipsizeMode="middle">
           {selected?.name ?? 'Photos'}
         </Text>
         {selected && <IconButton icon={EllipsisVertical} label="Photo actions" onPress={() => onMore(selected)} />}
@@ -120,7 +146,7 @@ export function Gallery({ images, initialId, onClose, onMore }: {
 const gallery = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#111114' },
   header: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 6 },
-  name: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '600' },
+  name: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '600', paddingVertical: 6 },
   viewport: { flex: 1, justifyContent: 'center' },
   image: { width: '100%', height: '100%' },
   unavailable: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, backgroundColor: colors.rail },

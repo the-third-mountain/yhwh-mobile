@@ -57,19 +57,20 @@ export function RowAction({ icon: Icon, label, detail, onPress, danger }: {
   );
 }
 
-export function Sheet({ open, title, onClose, onAfterClose, children, tall }: {
+export function Sheet({ open, title, onClose, onAfterClose, children, tall, wrapTitle }: {
   open: boolean;
   title: string;
   onClose: () => void;
   onAfterClose: () => void;
   children: ReactNode;
   tall?: boolean;
+  wrapTitle?: boolean;
 }) {
   return (
     <NativeSheet open={open} tall={tall} background={colors.panel} onClose={onClose} onAfterClose={onAfterClose}>
       <View style={styles.sheetContent}>
         <View style={styles.sheetHeader}>
-          <Text style={styles.sheetTitle} numberOfLines={1}>{title}</Text>
+          <Text style={styles.sheetTitle} numberOfLines={wrapTitle ? undefined : 1}>{title}</Text>
           <IconButton icon={X} label="Close menu" onPress={onClose} />
         </View>
         <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScroll}>

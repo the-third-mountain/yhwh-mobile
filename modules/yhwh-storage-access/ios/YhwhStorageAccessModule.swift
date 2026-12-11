@@ -1,7 +1,10 @@
 #if os(iOS)
+import AVFoundation
 import ExpoModulesCore
 import UIKit
 import UniformTypeIdentifiers
+
+private let folderQueue = DispatchQueue(label: "org.rootenterprise.yhwhmobile.folders", qos: .userInitiated, attributes: .concurrent)
 
 public final class YhwhStorageAccessModule: Module {
   private var folderPicker: FolderPicker?
@@ -10,6 +13,33 @@ public final class YhwhStorageAccessModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("YhwhStorageAccess")
+
+    AsyncFunction("listFolder") { (folder: URL) throws -> [[String: Any]]? in
+      guard folder.isFileURL else { return nil }
+      let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+      let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
+      return children.map { child in
+        let attributes = try? child.resourceValues(forKeys: keys)
+        let isFolder = attributes?.isDirectory ?? child.hasDirectoryPath
+        var entry: [String: Any] = ["uri": child.absoluteString, "name": child.lastPathComponent, "folder": isFolder]
+        if !isFolder {
+          entry["size"] = attributes?.fileSize
+          entry["mime"] = UTType(filenameExtension: child.pathExtension)?.preferredMIMEType
+        }
+        entry["modified"] = attributes?.contentModificationDate.map { $0.timeIntervalSince1970 * 1000 }
+        return entry
+      }
+    }.runOnQueue(folderQueue)
+
+    AsyncFunction("videoThumbnail") { (file: URL) async -> String? in
+      guard file.isFileURL else { return nil }
+      let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: 192, height: 192)
+      guard let result = try? await generator.image(at: .zero),
+            let jpeg = UIImage(cgImage: result.image).jpegData(compressionQuality: 0.78) else { return nil }
+      return "data:image/jpeg;base64," + jpeg.base64EncodedString()
+    }
 
     AsyncFunction("pickFolder") { (promise: Promise) in
       guard folderPicker == nil else {

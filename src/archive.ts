@@ -1,13 +1,17 @@
 import { File, FileMode } from 'expo-file-system';
 import { Zip, ZipDeflate } from 'fflate';
-import { createFile, deleteEntry, listEntries, type Entry } from './files';
+import {
+  copyFileContents, createFile, deleteEntry, isRootEntry, listEntries, stageFile, temporaryFile, type Entry,
+} from './files';
 
 const chunkSize = 64 * 1024;
 
 export async function archiveEntries(entries: Entry[], destination: Entry, name: string) {
   const archive = await createFile(destination, name);
-  const target = new File(archive.uri);
+  let temporary: ReturnType<typeof temporaryFile> | undefined;
   try {
+    if (isRootEntry(archive)) temporary = temporaryFile(name);
+    const target = temporary?.file ?? new File(archive.uri);
     const output = target.open(FileMode.Truncate);
     try {
       let write = Promise.resolve();
@@ -21,6 +25,9 @@ export async function archiveEntries(entries: Entry[], destination: Entry, name:
         await write;
       };
       async function add(entry: Entry, nameInZip: string): Promise<void> {
+        if (entry.symlink) throw new Error(`Cannot archive the symbolic link ${entry.name}.`);
+        if (entry.regular === false && !entry.folder) throw new Error(`${entry.name} is not a regular file.`);
+        if (entry.name.includes('\\')) throw new Error(`Cannot archive ${entry.name} with a backslash in its name.`);
         const stream = new ZipDeflate(nameInZip + (entry.folder ? '/' : ''));
         zip.add(stream);
         if (entry.folder) {
@@ -29,16 +36,21 @@ export async function archiveEntries(entries: Entry[], destination: Entry, name:
           for (const child of await listEntries(entry)) await add(child, nameInZip + '/' + child.name);
           return;
         }
-        const input = new File(entry.uri).open(FileMode.ReadOnly);
+        const staged = isRootEntry(entry) ? await stageFile(entry) : undefined;
         try {
-          for (let chunk = await input.readBytes(chunkSize); chunk.length; chunk = await input.readBytes(chunkSize)) {
-            stream.push(chunk);
+          const input = (staged?.file ?? new File(entry.uri)).open(FileMode.ReadOnly);
+          try {
+            for (let chunk = await input.readBytes(chunkSize); chunk.length; chunk = await input.readBytes(chunkSize)) {
+              stream.push(chunk);
+              await flush();
+            }
+            stream.push(new Uint8Array(), true);
             await flush();
+          } finally {
+            input.close();
           }
-          stream.push(new Uint8Array(), true);
-          await flush();
         } finally {
-          input.close();
+          staged?.dispose();
         }
       }
       const used = new Set<string>();
@@ -53,8 +65,11 @@ export async function archiveEntries(entries: Entry[], destination: Entry, name:
     } finally {
       output.close();
     }
+    if (temporary) await copyFileContents(target.uri, archive.uri);
   } catch (error) {
     await deleteEntry(archive).catch(() => {});
     throw error;
+  } finally {
+    temporary?.dispose();
   }
 }
